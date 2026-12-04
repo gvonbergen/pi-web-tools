@@ -275,10 +275,44 @@ describe("firecrawl map client", () => {
   });
 
   it("bounds a huge provider error body before buffering it", async () => {
-    stubFetch("e".repeat(512 * 1024), { status: 500 });
+    let pulled = 0;
+    const chunk = new Uint8Array(1024).fill(0x65);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled === 512) return controller.close();
+        pulled += 1;
+        controller.enqueue(chunk.slice());
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 500 })));
     const err = (await mapSite("https://example.com", mapOpts()).catch((e) => e)) as Error & { code: string };
     expect(err.code).toBe("E_UPSTREAM");
-    expect(err.message.length).toBeLessThan(400);
+    expect(err.message).toContain("e".repeat(20)); // the provider detail is still quoted
+    expect(pulled).toBeLessThanOrEqual(12); // ~8 KiB read, not the full 512 KiB body
+  });
+
+  it("classifies an aborted body read as a timeout, not an upstream failure", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }));
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200, headers: { "content-type": "application/json" } })));
+    const err = (await mapSite("https://example.com", mapOpts()).catch((e) => e)) as Error & { code: string; hint?: string };
+    expect(err.code).toBe("E_TIMEOUT");
+    expect(err.hint).toMatch(/PI_WEB_TOOLS_TIMEOUT_MS/);
+  });
+
+  it("does not swallow cancellation while reading a provider error body", async () => {
+    const controller = new AbortController();
+    const body = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        controller.abort();
+        stream.error(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }));
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 500 })));
+    await expect(mapSite("https://example.com", mapOpts({ signal: controller.signal }))).rejects.toMatchObject({ code: "E_CANCELLED" });
   });
 
   it("shares the Firecrawl concurrency gate (max 2 in flight)", async () => {

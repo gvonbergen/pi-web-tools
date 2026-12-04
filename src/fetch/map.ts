@@ -138,7 +138,10 @@ export async function mapSite(rawUrl: string, opts: MapSiteOptions): Promise<Map
     if (!res.ok) {
       const body = await readBodyUpTo(res, Math.min(opts.rawBodyMaxBytes, MAP_ERROR_BODY_MAX_BYTES), opts.signal)
         .then((read) => new TextDecoder().decode(read.bytes))
-        .catch(() => "");
+        .catch((err: unknown) => {
+          if (err instanceof WebToolsError && (err.code === "E_CANCELLED" || err.code === "E_TIMEOUT")) throw err;
+          return "";
+        });
       if (res.status === 401 || res.status === 403) {
         throw new WebToolsError("E_INVALID_KEY", `Firecrawl rejected the API key (HTTP ${res.status})`, {
           hint: "Check FIRE_CRAWL_API_KEY; self-hosted instances that require a key need one even when PI_WEB_TOOLS_FIRECRAWL_BASE_URL points at them.",

@@ -20,7 +20,7 @@ export async function readBodyUpTo(response: Response, capBytes: number, signal?
   let total = 0;
   for (;;) {
     if (signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
-    const { done, value } = await reader.read();
+    const { done, value } = await readChunk(reader, signal);
     if (done) break;
     total += value.byteLength;
     if (total > capBytes) {
@@ -47,6 +47,27 @@ export async function readBodyCapped(response: Response, capBytes: number, signa
     );
   }
   return bytes;
+}
+
+/**
+ * An aborted body read must stay an abort (cancellation or timeout), never
+ * surface as an upstream/network failure. A caller-aborted signal means the
+ * user cancelled; an AbortError from the transport's own timeout signal means
+ * the timeout fired after the response headers arrived.
+ */
+async function readChunk(reader: ReadableStreamDefaultReader<Uint8Array>, signal?: AbortSignal): Promise<ReadableStreamReadResult<Uint8Array>> {
+  try {
+    return await reader.read();
+  } catch (err) {
+    if (signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
+    const e = err as Error;
+    if (e.name === "AbortError" || e.name === "TimeoutError" || /abort/i.test(e.message)) {
+      throw new WebToolsError("E_TIMEOUT", "Request timed out while reading the response body", {
+        hint: "The response body was not received in time; raise PI_WEB_TOOLS_TIMEOUT_MS or lower the requested limit.",
+      });
+    }
+    throw err;
+  }
 }
 
 function concat(chunks: Uint8Array[], total: number): Uint8Array {
