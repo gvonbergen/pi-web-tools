@@ -12,6 +12,7 @@ import { FIRECRAWL_DEFAULT_BASE_URL } from "../config.ts";
 import { WebToolsError } from "../errors.ts";
 import { dedupeByUrl } from "../normalize.ts";
 import { assertHostResolvesSafe, parseAndValidateUrl, type UrlGuardOptions } from "../security/urlguard.ts";
+import { readBodyCapped, readBodyUpTo } from "./body.ts";
 import { isCustomFirecrawlEndpoint, withFirecrawlSlot } from "./rendered.ts";
 
 /** Build the map endpoint from a base URL (trailing-slash safe). */
@@ -28,8 +29,8 @@ export function firecrawlMapEndpoint(baseUrl?: string): string {
 export const MAP_LIMIT_MAX = 100;
 export const MAP_LIMIT_DEFAULT = 50;
 
-/** Safety cap on the raw map payload: JSON for ≤100 links is tiny. */
-const MAP_RESPONSE_MAX_CHARS = 4 * 1024 * 1024;
+/** Enough of an error response to quote a provider message; bounded before buffering. */
+const MAP_ERROR_BODY_MAX_BYTES = 8 * 1024;
 
 /** Map is synchronous; allow twice the per-request budget, never more than 60s. */
 const MAP_TIMEOUT_CEILING_MS = 60_000;
@@ -43,6 +44,8 @@ export interface MapSiteOptions extends UrlGuardOptions {
   firecrawlBaseUrl?: string;
   /** Upper bound on returned links (clamped into 1..MAP_LIMIT_MAX). */
   limit: number;
+  /** Independent raw-response safety cap (see LightFetchOptions.rawBodyMaxBytes). */
+  rawBodyMaxBytes: number;
   timeoutMs: number;
   signal?: AbortSignal;
 }
@@ -133,7 +136,9 @@ export async function mapSite(rawUrl: string, opts: MapSiteOptions): Promise<Map
       });
     }
     if (!res.ok) {
-      const body = await res.text().catch(() => "");
+      const body = await readBodyUpTo(res, Math.min(opts.rawBodyMaxBytes, MAP_ERROR_BODY_MAX_BYTES), opts.signal)
+        .then((read) => new TextDecoder().decode(read.bytes))
+        .catch(() => "");
       if (res.status === 401 || res.status === 403) {
         throw new WebToolsError("E_INVALID_KEY", `Firecrawl rejected the API key (HTTP ${res.status})`, {
           hint: "Check FIRE_CRAWL_API_KEY; self-hosted instances that require a key need one even when PI_WEB_TOOLS_FIRECRAWL_BASE_URL points at them.",
@@ -153,13 +158,25 @@ export async function mapSite(rawUrl: string, opts: MapSiteOptions): Promise<Map
       throw new WebToolsError("E_UPSTREAM", `Firecrawl map returned HTTP ${res.status}: ${truncate(body, 200)}`);
     }
 
-    const text = await res.text();
-    if (text.length > MAP_RESPONSE_MAX_CHARS) {
-      throw new WebToolsError("E_RAW_TOO_LARGE", `Firecrawl map response exceeds the ${MAP_RESPONSE_MAX_CHARS} character safety cap`, {
-        hint: "Lower limit — the response should be a small link list.",
+    const contentLength = Number(res.headers.get("content-length") ?? "0");
+    if (contentLength > opts.rawBodyMaxBytes) {
+      await res.body?.cancel();
+      throw new WebToolsError("E_RAW_TOO_LARGE", `Firecrawl map response body of ${contentLength} bytes exceeds the safety cap of ${opts.rawBodyMaxBytes} bytes`, {
+        hint: "Lower limit — the response should be a small link list (operator env: PI_WEB_TOOLS_RAW_BODY_MAX_BYTES).",
       });
     }
-    return normalizeMapResponse(text, rawUrl, limit);
+    let raw: Uint8Array;
+    try {
+      raw = await readBodyCapped(res, opts.rawBodyMaxBytes, opts.signal);
+    } catch (err) {
+      if (err instanceof WebToolsError && err.code === "E_RAW_TOO_LARGE") {
+        throw new WebToolsError("E_RAW_TOO_LARGE", `Firecrawl map response exceeds the safety cap of ${opts.rawBodyMaxBytes} bytes`, {
+          hint: "Lower limit — the response should be a small link list (operator env: PI_WEB_TOOLS_RAW_BODY_MAX_BYTES).",
+        });
+      }
+      throw err;
+    }
+    return normalizeMapResponse(new TextDecoder().decode(raw), rawUrl, limit);
   });
 }
 
@@ -206,7 +223,7 @@ export function normalizeMapResponse(bodyText: string, rawUrl: string, limit: nu
     links.push({ url: parsed.toString(), ...(typeof title === "string" && title.trim() ? { title: truncate(title.trim(), MAP_FIELD_MAX_CHARS) } : {}) });
   }
 
-  const deduped = dedupeByUrl(links);
+  const deduped = dedupeByUrl(links, { keepQuery: true });
   const truncated = deduped.length > limit;
   return {
     url: rawUrl,

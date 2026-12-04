@@ -241,6 +241,7 @@ export default function piWebTools(pi: ExtensionAPI): void {
           firecrawlApiKey: config.firecrawlApiKey,
           firecrawlBaseUrl: config.firecrawlBaseUrl,
           limit: clampMapLimit(args.limit ?? MAP_LIMIT_DEFAULT),
+          rawBodyMaxBytes: config.rawBodyMaxBytes,
           timeoutMs: config.timeoutMs,
           signal,
         });

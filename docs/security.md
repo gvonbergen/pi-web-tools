@@ -30,7 +30,7 @@ pi-web-tools fetches untrusted web content and talks to paid third-party APIs. D
 - **Rendered scope:** Camoufox checks the decoded HTML's UTF-8 byte size before extraction, with a separate bounded allowance for bridge JSON escaping and metadata (see `runCamoufoxBridge` in `src/fetch/rendered.ts`). This does not bound browser network traffic or browser memory. Firecrawl applies the output content cap but does not enforce this local raw-response safety cap on its API response.
 - **MIME gate:** binary types (`image/*`, `audio/*`, `video/*`, `font/*`, archives, `application/octet-stream`, …) are rejected on the light tier.
 - **Timeouts** on every request; provider retries are bounded (3 tries, jittered exponential backoff, `Retry-After` honored and capped).
-- **Map responses:** `web_map` always sends a bounded `limit` (1–100, default 50) so the provider cannot return an unbounded list, and rejects a map payload over 4 MiB with `E_RAW_TOO_LARGE`. Its timeout is bounded at 2× `PI_WEB_TOOLS_TIMEOUT_MS`, capped at 60 s.
+- **Map responses:** `web_map` always sends a bounded `limit` (1–100, default 50) so the provider cannot return an unbounded list, and reads the map payload through the same byte-counted cap as the light tier (`PI_WEB_TOOLS_RAW_BODY_MAX_BYTES`, default 32 MiB): exceeding it cancels the response with `E_RAW_TOO_LARGE` instead of buffering the whole body. Its timeout is bounded at 2× `PI_WEB_TOOLS_TIMEOUT_MS`, capped at 60 s.
 
 ## Subprocess safety
 

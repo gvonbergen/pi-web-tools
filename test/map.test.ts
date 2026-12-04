@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clampMapLimit, firecrawlMapEndpoint, mapSite, MAP_LIMIT_DEFAULT, MAP_LIMIT_MAX, normalizeMapResponse } from "../src/fetch/map.ts";
 import { formatMapMarkdown } from "../src/registry.ts";
 
-const GUARD = { allowLocalNetworks: true };
+const GUARD = { allowLocalNetworks: true, rawBodyMaxBytes: 1024 * 1024 };
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -127,8 +127,28 @@ describe("firecrawl map client", () => {
       ],
     });
     const result = normalizeMapResponse(payload, "https://example.com", 10);
-    expect(result.links.map((l) => l.url)).toEqual(["https://example.com/a", "https://example.com/b"]); // query+fragment+slash variants collapse to one
-    expect(result.links[1]).toEqual({ url: "https://example.com/b" }); // blank title dropped
+    // Fragment and trailing-slash variants collapse; the query variant is a distinct page.
+    expect(result.links.map((l) => l.url)).toEqual(["https://example.com/a", "https://example.com/a?x=1", "https://example.com/b"]);
+    expect(result.links[2]).toEqual({ url: "https://example.com/b" }); // blank title dropped
+    expect(result.truncated).toBe(false);
+  });
+
+  it("keeps distinct paginated query-string URLs when discovering a site", () => {
+    const payload = JSON.stringify({
+      success: true,
+      links: [
+        "https://shop.test/products?page=1",
+        "https://shop.test/products?page=2",
+        "https://shop.test/products?page=1#top",
+        { url: "https://shop.test/index.php?p=7", title: "Post 7" },
+      ],
+    });
+    const result = normalizeMapResponse(payload, "https://shop.test", 10);
+    expect(result.links.map((l) => l.url)).toEqual([
+      "https://shop.test/products?page=1",
+      "https://shop.test/products?page=2",
+      "https://shop.test/index.php?p=7",
+    ]);
     expect(result.truncated).toBe(false);
   });
 
@@ -225,8 +245,40 @@ describe("firecrawl map client", () => {
   });
 
   it("caps an oversized map payload", async () => {
-    stubFetch("x".repeat(4 * 1024 * 1024 + 1));
+    stubFetch("x".repeat(1024 * 1024 + 1));
     await expect(mapSite("https://example.com", mapOpts())).rejects.toMatchObject({ code: "E_RAW_TOO_LARGE" });
+  });
+
+  it("uses the configured raw-body cap instead of a hard-coded 4 MiB", async () => {
+    const payload = JSON.stringify({ success: true, links: [{ url: "https://example.com/a" }], pad: "x".repeat(4 * 1024 * 1024 + 512) });
+    stubFetch(payload);
+    const result = await mapSite("https://example.com", mapOpts({ rawBodyMaxBytes: 8 * 1024 * 1024 }));
+    expect(result.links).toEqual([{ url: "https://example.com/a" }]);
+
+    stubFetch(payload);
+    await expect(mapSite("https://example.com", mapOpts({ rawBodyMaxBytes: 1024 * 1024 }))).rejects.toMatchObject({ code: "E_RAW_TOO_LARGE" });
+  });
+
+  it("stops reading an oversized map payload instead of buffering it whole", async () => {
+    let pulled = 0;
+    const chunk = new Uint8Array(1024).fill(0x20);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled === 1024) return controller.close();
+        pulled += 1;
+        controller.enqueue(chunk.slice());
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200, headers: { "content-type": "application/json" } })));
+    await expect(mapSite("https://example.com", mapOpts({ rawBodyMaxBytes: 4096 }))).rejects.toMatchObject({ code: "E_RAW_TOO_LARGE" });
+    expect(pulled).toBeLessThanOrEqual(8);
+  });
+
+  it("bounds a huge provider error body before buffering it", async () => {
+    stubFetch("e".repeat(512 * 1024), { status: 500 });
+    const err = (await mapSite("https://example.com", mapOpts()).catch((e) => e)) as Error & { code: string };
+    expect(err.code).toBe("E_UPSTREAM");
+    expect(err.message.length).toBeLessThan(400);
   });
 
   it("shares the Firecrawl concurrency gate (max 2 in flight)", async () => {

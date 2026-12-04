@@ -40,6 +40,7 @@ describe.skipIf(!has(process.env, "FIRE_CRAWL_API_KEY"))("firecrawl live", () =>
       firecrawlApiKey: config.firecrawlApiKey,
       firecrawlBaseUrl: config.firecrawlBaseUrl,
       limit: 3,
+      rawBodyMaxBytes: config.rawBodyMaxBytes,
       timeoutMs: config.timeoutMs,
     });
     expect(result.provider).toBe("firecrawl");
