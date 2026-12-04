@@ -29,7 +29,11 @@ export async function readBodyUpTo(response: Response, capBytes: number, signal?
       } catch {
         // ignore cancel errors
       }
-      return { bytes: concat(chunks, total - value.byteLength), truncated: true };
+      // Keep the head of the chunk that crossed the cap: a single large chunk
+      // must still yield the leading bytes (e.g. a provider error message).
+      const accepted = capBytes - (total - value.byteLength);
+      if (accepted > 0) chunks.push(value.subarray(0, accepted));
+      return { bytes: concat(chunks, Math.min(total, capBytes)), truncated: true };
     }
     chunks.push(value);
   }

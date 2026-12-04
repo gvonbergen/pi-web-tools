@@ -291,6 +291,23 @@ describe("firecrawl map client", () => {
     expect(pulled).toBeLessThanOrEqual(12); // ~8 KiB read, not the full 512 KiB body
   });
 
+  it("keeps the head of an error body whose first chunk exceeds the cap", async () => {
+    // Independent oracle: the 8 KiB error cap is far larger than the 200-char
+    // quote, so the provider's leading message must survive even though the
+    // whole 64 KiB body arrives in one chunk.
+    const detail = "provider says boom";
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(detail + "x".repeat(64 * 1024 - detail.length)));
+        controller.close();
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 500 })));
+    const err = (await mapSite("https://example.com", mapOpts()).catch((e) => e)) as Error & { code: string };
+    expect(err.code).toBe("E_UPSTREAM");
+    expect(err.message).toContain(detail);
+  });
+
   it("classifies an aborted body read as a timeout, not an upstream failure", async () => {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
