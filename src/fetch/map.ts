@@ -121,7 +121,7 @@ export async function mapSite(rawUrl: string, opts: MapSiteOptions): Promise<Map
     } catch (err) {
       if (opts.signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
       const e = err as Error;
-      if (e.name === "TimeoutError" || e.message.includes("abort")) {
+      if (e.name === "TimeoutError" || e.name === "AbortError") {
         throw new WebToolsError("E_TIMEOUT", `Firecrawl map request timed out after ${budgetMs}ms`, {
           hint: "Raise PI_WEB_TOOLS_TIMEOUT_MS, or lower limit — mapping large sites can be slow.",
         });
@@ -131,6 +131,7 @@ export async function mapSite(rawUrl: string, opts: MapSiteOptions): Promise<Map
 
     if (res.status >= 300 && res.status < 400) {
       const target = res.headers.get("location");
+      await res.body?.cancel();
       throw new WebToolsError("E_UPSTREAM", `Firecrawl map endpoint redirected (HTTP ${res.status})${target ? ` to ${truncate(redactLocation(target), 200)}` : ""}; redirects are not followed so the API key is never forwarded to another origin`, {
         hint: "Point PI_WEB_TOOLS_FIRECRAWL_BASE_URL at the final (redirect target) URL.",
       });

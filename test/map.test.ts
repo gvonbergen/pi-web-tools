@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clampMapLimit, firecrawlMapEndpoint, mapSite, MAP_LIMIT_DEFAULT, MAP_LIMIT_MAX, normalizeMapResponse } from "../src/fetch/map.ts";
+import { describeError } from "../src/errors.ts";
 import { formatMapMarkdown } from "../src/registry.ts";
 
 const GUARD = { allowLocalNetworks: true, rawBodyMaxBytes: 1024 * 1024 };
@@ -318,6 +319,19 @@ describe("firecrawl map client", () => {
     const err = (await mapSite("https://example.com", mapOpts()).catch((e) => e)) as Error & { code: string; hint?: string };
     expect(err.code).toBe("E_TIMEOUT");
     expect(err.hint).toMatch(/PI_WEB_TOOLS_TIMEOUT_MS/);
+  });
+
+  it("keeps a mid-body connection reset as an upstream failure, not a timeout", async () => {
+    // Node's HTTP client reports a premature close as `Error: aborted`
+    // (ECONNRESET), which is not an abort signal and must not become E_TIMEOUT.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(Object.assign(new Error("aborted"), { code: "ECONNRESET" }));
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200, headers: { "content-type": "application/json" } })));
+    const err = await mapSite("https://example.com", mapOpts()).catch((e) => e);
+    expect(describeError(err)).toMatch(/^\[E_UPSTREAM\] aborted/);
   });
 
   it("does not swallow cancellation while reading a provider error body", async () => {

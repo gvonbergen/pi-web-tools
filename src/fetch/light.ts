@@ -221,7 +221,7 @@ async function guardedFetch(url: string, opts: LightFetchOptions): Promise<Respo
   } catch (err) {
     if (opts.signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
     const e = err as Error;
-    if (e.name === "TimeoutError" || e.message.includes("abort")) {
+    if (e.name === "TimeoutError" || e.name === "AbortError") {
       throw new WebToolsError("E_TIMEOUT", `Request timed out after ${opts.timeoutMs}ms`);
     }
     throw new WebToolsError("E_NETWORK", `Network error: ${e.message}`);

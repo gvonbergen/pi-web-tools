@@ -19,7 +19,7 @@ Two independent search providers are supported behind one provider-neutral surfa
 
 ```bash
 # from a git ref (recommended)
-pi install git:github.com/gvonbergen/pi-web-tools@v0.2.0
+pi install git:github.com/gvonbergen/pi-web-tools@v0.3.0
 
 # or temporarily for one run
 pi -e git:github.com/gvonbergen/pi-web-tools
@@ -118,4 +118,4 @@ Tests cover normalizers (provider fixtures), mocked HTTP (401/429/5xx, retries, 
 
 ## Versioning
 
-Semver. Releases are git tags: `pi install git:github.com/gvonbergen/pi-web-tools@v0.2.0`. npm publishing may follow later.
+Semver. Releases are git tags: `pi install git:github.com/gvonbergen/pi-web-tools@v0.3.0`. npm publishing may follow later.

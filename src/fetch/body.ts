@@ -65,7 +65,7 @@ async function readChunk(reader: ReadableStreamDefaultReader<Uint8Array>, signal
   } catch (err) {
     if (signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
     const e = err as Error;
-    if (e.name === "AbortError" || e.name === "TimeoutError" || /abort/i.test(e.message)) {
+    if (e.name === "AbortError" || e.name === "TimeoutError") {
       throw new WebToolsError("E_TIMEOUT", "Request timed out while reading the response body", {
         hint: "The response body was not received in time; raise PI_WEB_TOOLS_TIMEOUT_MS or lower the requested limit.",
       });
