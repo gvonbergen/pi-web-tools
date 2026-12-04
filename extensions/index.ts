@@ -2,9 +2,9 @@
  * pi-web-tools — Pi extension entry point.
  *
  * Registers provider-neutral search tools (web/news/images/videos/places),
- * a tiered web_fetch, an optional gated raw escape hatch, and the
- * /web-tools-status command. Provider keys are read from the environment
- * only and are never echoed or logged.
+ * a tiered web_fetch, a Firecrawl-backed web_map (URL discovery), an optional
+ * gated raw escape hatch, and the /web-tools-status command. Provider keys are
+ * read from the environment only and are never echoed or logged.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -12,7 +12,8 @@ import { Type } from "typebox";
 import { loadConfig, maskKey } from "../src/config.ts";
 import { describeError, WebToolsError } from "../src/errors.ts";
 import { autoFetch, isCustomFirecrawlEndpoint, lightFetch, probeCamoufox, renderedFetch } from "../src/fetch/rendered.ts";
-import { formatFetchMarkdown, formatPlacesMarkdown, formatSearchMarkdown, WebToolsCore } from "../src/registry.ts";
+import { clampMapLimit, firecrawlMapEndpoint, mapSite, MAP_LIMIT_DEFAULT, MAP_LIMIT_MAX } from "../src/fetch/map.ts";
+import { formatFetchMarkdown, formatMapMarkdown, formatPlacesMarkdown, formatSearchMarkdown, WebToolsCore } from "../src/registry.ts";
 import { StringEnum } from "../src/stringenum.ts";
 import type { SearchKind } from "../src/providers/types.ts";
 
@@ -220,6 +221,49 @@ export default function piWebTools(pi: ExtensionAPI): void {
     },
   });
 
+  // ─── web_map ──────────────────────────────────────────────────────────────
+  pi.registerTool({
+    name: "web_map",
+    label: "Web Map",
+    description:
+      "Discover a site's URLs (not page contents) with Firecrawl POST /v2/map. Returns up to `limit` links found under the starting URL. Remote-only: the starting URL is sent to the configured Firecrawl server (third-party egress) — there is no local or fallback mapper. Needs FIRE_CRAWL_API_KEY (cloud host) or PI_WEB_TOOLS_FIRECRAWL_BASE_URL (self-hosted server).",
+    promptSnippet: "Discover a site's URLs via web_map",
+    parameters: Type.Object({
+      url: Type.String({ description: "http(s) URL to map — the site root/section to enumerate, not a page to read" }),
+      limit: Type.Optional(Type.Number({ minimum: 1, maximum: MAP_LIMIT_MAX, default: MAP_LIMIT_DEFAULT, description: `Maximum links to return (1-${MAP_LIMIT_MAX})` })),
+    }),
+    async execute(_toolCallId, args: { url: string; limit?: number }, signal) {
+      if (signal?.aborted) return cancelledResult();
+      try {
+        const result = await mapSite(args.url, {
+          allowLocalNetworks: config.allowLocalNetworks,
+          allowedHosts: config.allowedHosts,
+          firecrawlApiKey: config.firecrawlApiKey,
+          firecrawlBaseUrl: config.firecrawlBaseUrl,
+          limit: clampMapLimit(args.limit ?? MAP_LIMIT_DEFAULT),
+          timeoutMs: config.timeoutMs,
+          signal,
+        });
+        core.chargeCall("firecrawl");
+        return {
+          content: [{ type: "text", text: formatMapMarkdown(result) }],
+          details: {
+            url: result.url,
+            endpoint: firecrawlMapEndpoint(config.firecrawlBaseUrl),
+            provider: result.provider,
+            linkCount: result.links.length,
+            limit: result.limit,
+            truncated: result.truncated,
+            fetchedAt: result.fetchedAt,
+          },
+        } as ToolResult;
+      } catch (err) {
+        if (err instanceof WebToolsError && err.code === "E_CANCELLED") return cancelledResult();
+        throw new Error(describeError(err));
+      }
+    },
+  });
+
   // ─── gated raw escape hatch ───────────────────────────────────────────────
   if (config.rawEnabled) {
     pi.registerTool({
@@ -273,6 +317,7 @@ export default function piWebTools(pi: ExtensionAPI): void {
         `  brave:     ${config.braveApiKey ? `enabled (key ${maskKey(config.braveApiKey)})` : "not configured (BRAVE_API_KEY)"}`,
         `  firecrawl: ${config.firecrawlApiKey ? `enabled (key ${maskKey(config.firecrawlApiKey)}, endpoint ${config.firecrawlBaseUrl})` : isCustomFirecrawlEndpoint(config.firecrawlBaseUrl) ? `enabled keyless (self-hosted endpoint ${config.firecrawlBaseUrl})` : `not configured (FIRE_CRAWL_API_KEY; endpoint ${config.firecrawlBaseUrl})`}`,
         `  camoufox:  ${camoufox ? "available" : "not installed (python bridge probe failed)"}`,
+        `  web_map:   ${config.firecrawlApiKey || isCustomFirecrawlEndpoint(config.firecrawlBaseUrl) ? `enabled (${firecrawlMapEndpoint(config.firecrawlBaseUrl)})` : "unavailable (needs FIRE_CRAWL_API_KEY or PI_WEB_TOOLS_FIRECRAWL_BASE_URL)"}`,
         `  default search provider: ${config.searchProvider ?? "(none — search will error until a key is set)"}`,
         `  default renderer: ${core.rendererFor()}${config.renderer ? " (operator-set)" : ""}`,
         `  raw escape hatch: ${config.rawEnabled ? "enabled" : "disabled (PI_WEB_TOOLS_RAW=1 to enable)"}`,
