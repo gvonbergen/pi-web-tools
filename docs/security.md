@@ -2,11 +2,12 @@
 
 pi-web-tools fetches untrusted web content and talks to paid third-party APIs. Defaults are chosen defensively.
 
-## URL handling (all fetch tiers)
+## URL handling (all fetch tiers and `web_map`)
 
 - **Schemes:** `http:` / `https:` only; everything else (`file:`, `ftp:`, `data:`, `javascript:`) is rejected before any I/O.
 - **Credentials:** URLs with embedded `user:pass@` are rejected.
 - **Local hostnames:** `localhost`, `*.localhost`, `*.local`, `*.internal` are rejected.
+- **`web_map`:** the starting URL passes the same parse + DNS/SSRF checks before the request leaves the host, and only `http(s)` link targets survive the response reader — a map payload is data, so `javascript:`/`data:`/`file:` entries are dropped, never echoed as clickable links.
 
 ## SSRF protection
 
@@ -29,6 +30,7 @@ pi-web-tools fetches untrusted web content and talks to paid third-party APIs. D
 - **Rendered scope:** Camoufox checks the decoded HTML's UTF-8 byte size before extraction, with a separate bounded allowance for bridge JSON escaping and metadata (see `runCamoufoxBridge` in `src/fetch/rendered.ts`). This does not bound browser network traffic or browser memory. Firecrawl applies the output content cap but does not enforce this local raw-response safety cap on its API response.
 - **MIME gate:** binary types (`image/*`, `audio/*`, `video/*`, `font/*`, archives, `application/octet-stream`, …) are rejected on the light tier.
 - **Timeouts** on every request; provider retries are bounded (3 tries, jittered exponential backoff, `Retry-After` honored and capped).
+- **Map responses:** `web_map` always sends a bounded `limit` (1–100, default 50) so the provider cannot return an unbounded list, and reads the map payload through the same byte-counted cap as the light tier (`PI_WEB_TOOLS_RAW_BODY_MAX_BYTES`): exceeding it cancels the response with `E_RAW_TOO_LARGE` instead of buffering the whole body. Error responses are never fully buffered either: they are read through a small fixed cap and only the leading provider detail is quoted. Its timeout is bounded at 2× `PI_WEB_TOOLS_TIMEOUT_MS`, capped at 60 s.
 
 ## Subprocess safety
 
@@ -44,6 +46,7 @@ pi-web-tools fetches untrusted web content and talks to paid third-party APIs. D
 ## Secrets
 
 - API keys are read from the environment only, never committed (`.gitignore` covers `.env*`), never logged, never echoed in errors or the status command (masked as `sk-…7890`).
+- Firecrawl **map** requests are sent with `redirect: "manual"` (`src/fetch/map.ts`): a 3xx hop is reported as `E_UPSTREAM` instead of followed, so the Bearer key can never be forwarded to a redirect target on another origin.
 - Error messages and headers are redacted against configured keys before reaching tool output.
 - Camoufox runs on the operator's machine (their network identity); Firecrawl is a remote service — page URLs and content leave the host, which the tool output states explicitly when used.
 

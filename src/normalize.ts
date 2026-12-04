@@ -71,8 +71,12 @@ function num(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
-/** Collapse duplicate normalized URLs within one result set (keep first). */
-export function dedupeByUrl<T extends { url: string }>(items: T[]): T[] {
+/**
+ * Collapse duplicate normalized URLs within one result set (keep first).
+ * Search results ignore the query string; URL discovery must not, because
+ * `?page=2` is a different page from `?page=1` — pass `keepQuery` there.
+ */
+export function dedupeByUrl<T extends { url: string }>(items: T[], options: { keepQuery?: boolean } = {}): T[] {
   const seen = new Set<string>();
   const out: T[] = [];
   for (const item of items) {
@@ -80,7 +84,7 @@ export function dedupeByUrl<T extends { url: string }>(items: T[]): T[] {
     try {
       const u = new URL(item.url);
       u.hash = "";
-      u.search = "";
+      if (!options.keepQuery) u.search = "";
       key = u.toString().replace(/\/$/, "");
     } catch {
       // keep raw url as key

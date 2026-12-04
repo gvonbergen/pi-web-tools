@@ -43,6 +43,23 @@ export function isCustomFirecrawlEndpoint(baseUrl?: string): boolean {
 const FIRECRAWL_CONCURRENCY = 2;
 let firecrawlInFlight = 0;
 
+/**
+ * Run fn while holding one of the shared Firecrawl concurrency slots, so
+ * scrape and map calls together never exceed FIRECRAWL_CONCURRENCY in flight
+ * against the same server.
+ */
+export async function withFirecrawlSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (firecrawlInFlight >= FIRECRAWL_CONCURRENCY) {
+    throw new WebToolsError("E_RATE_LIMIT", `Firecrawl concurrency limit reached (${FIRECRAWL_CONCURRENCY} in flight)`);
+  }
+  firecrawlInFlight++;
+  try {
+    return await fn();
+  } finally {
+    firecrawlInFlight--;
+  }
+}
+
 export interface RenderedFetchOptions extends UrlGuardOptions {
   renderer: "camoufox" | "firecrawl";
   firecrawlApiKey?: string;
@@ -109,73 +126,69 @@ export async function renderedFetch(rawUrl: string, opts: RenderedFetchOptions):
 // ─── Firecrawl (remote; cloud paid, self-hosted often free) ─────────────────
 
 async function firecrawlFetch(rawUrl: string, opts: RenderedFetchOptions): Promise<FetchResult> {
-  if (firecrawlInFlight >= FIRECRAWL_CONCURRENCY) {
-    throw new WebToolsError("E_RATE_LIMIT", "Firecrawl concurrency limit reached (2 in flight)");
-  }
-  firecrawlInFlight++;
+  return withFirecrawlSlot(() => firecrawlScrape(rawUrl, opts));
+}
+
+async function firecrawlScrape(rawUrl: string, opts: RenderedFetchOptions): Promise<FetchResult> {
+  if (opts.signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
+  const timeout = AbortSignal.timeout(opts.timeoutMs * 4); // remote rendering is slower
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  let res: Response;
   try {
-    if (opts.signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
-    const timeout = AbortSignal.timeout(opts.timeoutMs * 4); // remote rendering is slower
-    const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
-    let res: Response;
-    try {
-      res = await fetch(firecrawlScrapeEndpoint(opts.firecrawlBaseUrl), {
-        method: "POST",
-        headers: {
-          // Keyless self-hosted servers must not receive an empty/invalid
-          // Authorization header — omit it entirely when no key is configured.
-          ...(opts.firecrawlApiKey ? { authorization: `Bearer ${opts.firecrawlApiKey}` } : {}),
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ url: rawUrl, formats: ["markdown"] }),
-        signal,
-      });
-    } catch (err) {
-      if (opts.signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
-      const e = err as Error;
-      if (e.name === "TimeoutError" || e.message.includes("abort")) {
-        throw new WebToolsError("E_TIMEOUT", `Firecrawl request timed out`);
-      }
-      throw new WebToolsError("E_NETWORK", `Firecrawl network error: ${e.message}`);
-    }
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      if (res.status === 401 || res.status === 403) {
-        throw new WebToolsError("E_INVALID_KEY", "Firecrawl rejected the API key");
-      }
-      if (res.status === 402) {
-        throw new WebToolsError("E_QUOTA_EXHAUSTED", "Firecrawl credits exhausted (HTTP 402)");
-      }
-      if (res.status === 429) {
-        throw new WebToolsError("E_RATE_LIMIT", "Firecrawl rate limit (HTTP 429)");
-      }
-      throw new WebToolsError("E_UPSTREAM", `Firecrawl returned HTTP ${res.status}: ${body.slice(0, 200)}`);
-    }
-    const payload = (await res.json()) as { data?: { markdown?: string; metadata?: Record<string, unknown> } };
-    const markdown = payload.data?.markdown ?? "";
-    const meta = payload.data?.metadata ?? {};
-    const egressWarning = "Rendered remotely via Firecrawl: page content was fetched by a third-party service (egress).";
-    const capped = capContent(markdown, opts.maxChars);
-    const { truncated, warning: truncationWarning } = capped;
-    return {
-      url: rawUrl,
-      finalUrl: typeof meta.sourceURL === "string" ? meta.sourceURL : rawUrl,
-      title: typeof meta.title === "string" ? meta.title : undefined,
-      markdown: capped.markdown,
-      metadata: {
-        description: typeof meta.description === "string" ? meta.description : undefined,
-        language: typeof meta.language === "string" ? meta.language : undefined,
+    res = await fetch(firecrawlScrapeEndpoint(opts.firecrawlBaseUrl), {
+      method: "POST",
+      headers: {
+        // Keyless self-hosted servers must not receive an empty/invalid
+        // Authorization header — omit it entirely when no key is configured.
+        ...(opts.firecrawlApiKey ? { authorization: `Bearer ${opts.firecrawlApiKey}` } : {}),
+        "content-type": "application/json",
       },
-      tier: "rendered",
-      provider: "firecrawl",
-      fetchedAt: new Date().toISOString(),
-      truncated,
-      bytes: Buffer.byteLength(markdown, "utf8"),
-      warning: truncationWarning ? `${egressWarning} ${truncationWarning}` : egressWarning,
-    };
-  } finally {
-    firecrawlInFlight--;
+      body: JSON.stringify({ url: rawUrl, formats: ["markdown"] }),
+      signal,
+    });
+  } catch (err) {
+    if (opts.signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
+    const e = err as Error;
+    if (e.name === "TimeoutError" || e.name === "AbortError") {
+      throw new WebToolsError("E_TIMEOUT", `Firecrawl request timed out`);
+    }
+    throw new WebToolsError("E_NETWORK", `Firecrawl network error: ${e.message}`);
   }
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    if (res.status === 401 || res.status === 403) {
+      throw new WebToolsError("E_INVALID_KEY", "Firecrawl rejected the API key");
+    }
+    if (res.status === 402) {
+      throw new WebToolsError("E_QUOTA_EXHAUSTED", "Firecrawl credits exhausted (HTTP 402)");
+    }
+    if (res.status === 429) {
+      throw new WebToolsError("E_RATE_LIMIT", "Firecrawl rate limit (HTTP 429)");
+    }
+    throw new WebToolsError("E_UPSTREAM", `Firecrawl returned HTTP ${res.status}: ${body.slice(0, 200)}`);
+  }
+  const payload = (await res.json()) as { data?: { markdown?: string; metadata?: Record<string, unknown> } };
+  const markdown = payload.data?.markdown ?? "";
+  const meta = payload.data?.metadata ?? {};
+  const egressWarning = "Rendered remotely via Firecrawl: page content was fetched by a third-party service (egress).";
+  const capped = capContent(markdown, opts.maxChars);
+  const { truncated, warning: truncationWarning } = capped;
+  return {
+    url: rawUrl,
+    finalUrl: typeof meta.sourceURL === "string" ? meta.sourceURL : rawUrl,
+    title: typeof meta.title === "string" ? meta.title : undefined,
+    markdown: capped.markdown,
+    metadata: {
+      description: typeof meta.description === "string" ? meta.description : undefined,
+      language: typeof meta.language === "string" ? meta.language : undefined,
+    },
+    tier: "rendered",
+    provider: "firecrawl",
+    fetchedAt: new Date().toISOString(),
+    truncated,
+    bytes: Buffer.byteLength(markdown, "utf8"),
+    warning: truncationWarning ? `${egressWarning} ${truncationWarning}` : egressWarning,
+  };
 }
 
 // ─── Camoufox (local, free) ──────────────────────────────────────────────────

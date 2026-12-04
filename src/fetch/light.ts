@@ -9,6 +9,7 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
+import { readBodyCapped } from "./body.ts";
 import { capContent } from "./content.ts";
 import { spawn } from "node:child_process";
 import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync, zstdDecompressSync } from "node:zlib";
@@ -220,44 +221,11 @@ async function guardedFetch(url: string, opts: LightFetchOptions): Promise<Respo
   } catch (err) {
     if (opts.signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
     const e = err as Error;
-    if (e.name === "TimeoutError" || e.message.includes("abort")) {
+    if (e.name === "TimeoutError" || e.name === "AbortError") {
       throw new WebToolsError("E_TIMEOUT", `Request timed out after ${opts.timeoutMs}ms`);
     }
     throw new WebToolsError("E_NETWORK", `Network error: ${e.message}`);
   }
-}
-
-async function readBodyCapped(response: Response, capBytes: number, signal?: AbortSignal): Promise<Uint8Array> {
-  if (!response.body) return new Uint8Array(0);
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    if (signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > capBytes) {
-      try {
-        await reader.cancel();
-      } catch {
-        // ignore cancel errors
-      }
-      throw new WebToolsError(
-        "E_RAW_TOO_LARGE",
-        `Raw decompressed body exceeds the safety cap of ${capBytes} bytes (decompression bomb protection)`,
-        { hint: "This safety cap is independent of the per-call maxChars content cap; it bounds raw response size before extraction (operator env: PI_WEB_TOOLS_RAW_BODY_MAX_BYTES)." },
-      );
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
 }
 
 function looksCompressed(raw: Uint8Array, encoding: string): boolean {

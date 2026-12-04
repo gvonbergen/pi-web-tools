@@ -1,7 +1,7 @@
 {
   "name": "pi-web-tools",
-  "version": "0.2.0",
-  "description": "Pi extension: provider-neutral web/news/image/video/places search (Serper.dev + Brave) and tiered web_fetch (light HTTP + rendered via Camoufox/Firecrawl).",
+  "version": "0.3.0",
+  "description": "Pi extension: provider-neutral web/news/image/video/places search (Serper.dev + Brave), tiered web_fetch (light HTTP + rendered via Camoufox/Firecrawl), and web_map (Firecrawl URL discovery).",
   "type": "module",
   "keywords": [
     "pi-package",

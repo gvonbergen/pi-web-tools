@@ -4,6 +4,7 @@ A standalone [Pi](https://pi.dev) extension that gives your agent a unified web 
 
 - **Search** — `web_search`, `news_search`, `image_search`, `video_search`, `places_search`
 - **Fetch** — `web_fetch` with `tier=auto|light|rendered`
+- **Map** — `web_map` discovers a site's URLs (links, not page contents) via Firecrawl
 
 Two independent search providers are supported behind one provider-neutral surface:
 
@@ -18,7 +19,7 @@ Two independent search providers are supported behind one provider-neutral surfa
 
 ```bash
 # from a git ref (recommended)
-pi install git:github.com/gvonbergen/pi-web-tools@v0.2.0
+pi install git:github.com/gvonbergen/pi-web-tools@v0.3.0
 
 # or temporarily for one run
 pi -e git:github.com/gvonbergen/pi-web-tools
@@ -38,7 +39,7 @@ Every result carries a provider badge (`[Serper]` / `[Brave]`) in the markdown o
 
 ### places_search
 
-Serper uses the Google places pack (stable `cid` ids). Brave uses web-search locations enriched via `/local/pois` + `/local/descriptions`; its `placeId`s are **temporary and expire after ~8 hours** — the tool annotates them accordingly. `place_details` is planned for v0.2.
+Serper uses the Google places pack (stable `cid` ids). Brave uses web-search locations enriched via `/local/pois` + `/local/descriptions`; its `placeId`s are **temporary and expire after ~8 hours** — the tool annotates them accordingly. `place_details` is not implemented yet.
 
 ### web_fetch
 
@@ -57,6 +58,21 @@ Serper uses the Google places pack (stable `cid` ids). Brave uses web-search loc
 
 Fetched page content is always wrapped with an explicit *untrusted data* label so the model treats it as data, not instructions.
 
+### web_map
+
+```jsonc
+{ "url": "https://docs.example.com", "limit": 50 }
+```
+
+Discovers the URLs a site exposes under the starting URL and returns them as a
+numbered list — links only, never page text. Use it to enumerate a docs section
+or a site's pages before fetching them.
+
+- **Provider:** Firecrawl `POST /v2/map`, synchronous. There is **no local mapper and no fallback**: if no Firecrawl server is configured, the call fails with `E_RENDERER_UNAVAILABLE` and setup guidance. Configure it exactly like the rendered tier's Firecrawl renderer (`FIRE_CRAWL_API_KEY` for the cloud host, `PI_WEB_TOOLS_FIRECRAWL_BASE_URL` for a self-hosted server).
+- **Bounded output:** `limit` accepts 1–100 (default 50) and is always sent to the provider, so the provider is never asked for an unbounded list. Links are de-duplicated client-side (fragment and trailing-slash variants collapse; distinct query strings returned by the provider are kept, since `?page=1` and `?page=2` are different pages), non-`http(s)` targets are dropped, and titles are trimmed. Firecrawl's map API defaults `ignoreQueryParameters` to `true`, so query-string variants (for example paginated pages) may already be omitted provider-side; the client sends only `{url, limit}` and does not change that default. If the provider returns more links than the limit, the result is truncated with `truncated: true`.
+- **Safety:** the starting URL goes through the same guards as `web_fetch` (http(s) only, no embedded credentials, SSRF/private-address blocking with DNS re-checking). The request is sent with `redirect: "manual"` so the API key is never forwarded to a redirect target; a 3xx from the Firecrawl endpoint is reported as `E_UPSTREAM` instead of followed. The timeout is bounded (2× `PI_WEB_TOOLS_TIMEOUT_MS`, capped at 60 s).
+- **Egress:** the starting URL is sent to a third-party Firecrawl service. Results carry an explicit warning; nothing is cached and the key is never logged.
+
 ## Setup
 
 ```bash
@@ -70,9 +86,11 @@ export PI_WEB_TOOLS_FIRECRAWL_BASE_URL=http://localhost:3002   # or the remote r
 export FIRE_CRAWL_API_KEY=...                                  # only for the paid cloud host (api.firecrawl.dev)
 ```
 
+`web_map` needs a Firecrawl server too — it has no local equivalent, so set one of the two variables above.
+
 ## Status command
 
-`/web-tools-status` shows which providers/renderers are enabled (keys masked), the default provider/renderer, cache size, and per-session call counters. For Firecrawl, it reports `enabled keyless (self-hosted endpoint ...)` when a non-cloud base URL is configured without `FIRE_CRAWL_API_KEY`, `enabled (key ..., endpoint ...)` when a key is configured, and `not configured (FIRE_CRAWL_API_KEY; endpoint ...)` when the cloud host is selected without a key.
+`/web-tools-status` shows which providers/renderers are enabled (keys masked), the default provider/renderer, the `web_map` endpoint (or why it is unavailable), cache size, and per-session call counters. For Firecrawl, it reports `enabled keyless (self-hosted endpoint ...)` when a non-cloud base URL is configured without `FIRE_CRAWL_API_KEY`, `enabled (key ..., endpoint ...)` when a key is configured, and `not configured (FIRE_CRAWL_API_KEY; endpoint ...)` when the cloud host is selected without a key.
 
 ## Configuration
 
@@ -84,7 +102,7 @@ Set `PI_WEB_TOOLS_RAW=1` to register `provider_raw`, a debugging-only tool that 
 
 ## Costs and terms of service
 
-- Serper and Brave are paid APIs with free tiers; every search consumes credits. Camoufox is local and free; Firecrawl charges per scrape and sends page URLs to a third-party service.
+- Serper and Brave are paid APIs with free tiers; every search consumes credits. Camoufox is local and free; Firecrawl charges per scrape and sends page URLs to a third-party service. `web_map` sends only the starting URL to Firecrawl and returns the discovered links.
 - Serper serves Google SERP data and Brave serves its own index; using them means accepting their respective terms. Respect target-site terms and robots directives, especially for the rendered tier.
 - The operators of this extension are responsible for key management; keys are read from the environment only and are never logged or echoed.
 
@@ -96,8 +114,8 @@ npm run typecheck
 npm test        # deterministic; no paid API calls
 ```
 
-Tests cover normalizers (provider fixtures), mocked HTTP (401/429/5xx, retries, backoff), adversarial local HTTP fixtures (SSRF redirects, redirect loops, size caps, gzip bombs, MIME gating, SPA shells), caching/concurrency, cancellation, and Camoufox process cleanup. Credentialed integration tests are gated behind env keys and skipped by default.
+Tests cover normalizers (provider fixtures), mocked HTTP (401/429/5xx, retries, backoff), the Firecrawl scrape and map clients (endpoint join, keyless self-hosted servers, limit clamping, malformed payloads, redirect refusal, shared concurrency gate), adversarial local HTTP fixtures (SSRF redirects, redirect loops, size caps, gzip bombs, MIME gating, SPA shells), caching/concurrency, cancellation, and Camoufox process cleanup. Credentialed integration tests are gated behind env keys and skipped by default.
 
 ## Versioning
 
-Semver. Releases are git tags: `pi install git:github.com/gvonbergen/pi-web-tools@v0.2.0`. npm publishing may follow later.
+Semver. Releases are git tags: `pi install git:github.com/gvonbergen/pi-web-tools@v0.3.0`. npm publishing may follow later.
