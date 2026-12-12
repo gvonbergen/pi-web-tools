@@ -37,6 +37,7 @@ pi-web-tools fetches untrusted web content and talks to paid third-party APIs. D
 - The Camoufox bridge and pdftotext are spawned with **argument arrays only** — no shell strings, nothing user-controlled is ever interpreted by a shell.
 - Each rendered fetch runs in a **fresh, isolated browser context** (no shared cookies/localStorage across sites) and the bridge always closes the browser; cancellation SIGKILLs the bridge so no orphan browser processes survive.
 - Camoufox capability is probed once per session with a cheap import check.
+- **Remote Camoufox server mode** (`PI_WEB_TOOLS_CAMOUFOX_BASE_URL`) spawns no subprocess at all: the renderer talks HTTP to the operator's server. It creates one session per request (`pi-web-tools-*`), closes only its own tab and session, and never calls `POST /stop`, which would tear down every other client's browser on the shared server.
 
 ## Untrusted content
 
@@ -48,7 +49,7 @@ pi-web-tools fetches untrusted web content and talks to paid third-party APIs. D
 - API keys are read from the environment only, never committed (`.gitignore` covers `.env*`), never logged, never echoed in errors or the status command (masked as `sk-…7890`).
 - Firecrawl **map** requests are sent with `redirect: "manual"` (`src/fetch/map.ts`): a 3xx hop is reported as `E_UPSTREAM` instead of followed, so the Bearer key can never be forwarded to a redirect target on another origin.
 - Error messages and headers are redacted against configured keys before reaching tool output.
-- Camoufox runs on the operator's machine (their network identity); Firecrawl is a remote service — page URLs and content leave the host, which the tool output states explicitly when used.
+- Camoufox runs on the operator's machine (their network identity); Firecrawl is a remote service — page URLs and content leave the host, which the tool output states explicitly when used. A remote Camoufox server is the same egress story and the rendered result carries an explicit egress warning; the server address is operator configuration, so it is not subject to the SSRF guard that applies to fetched target URLs, and its optional bearer key is masked in status output and redacted from errors.
 
 ## Respect for target sites
 

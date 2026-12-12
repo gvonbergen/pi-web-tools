@@ -23,6 +23,14 @@ export interface Config {
   searchProvider?: SearchProviderId;
   /** Operator-selected rendered-fetch engine. */
   renderer?: RendererId;
+  /**
+   * Remote Camoufox server base URL (e.g. `http://10.8.0.2:9377`). Unset keeps
+   * the local Python bridge; when set, the camoufox renderer drives that server
+   * over HTTP and never launches a local browser.
+   */
+  camoufoxServer?: string;
+  /** Optional bearer key for a key-gated remote Camoufox server. */
+  camoufoxApiKey?: string;
   rawEnabled: boolean;
   cacheTtlMs: number;
   maxCallsPerSession: number; // 0 = unlimited
@@ -79,6 +87,47 @@ export function parseFirecrawlBaseUrl(raw: string | undefined): string {
   return value.replace(/\/+$/, "");
 }
 
+/**
+ * Validate PI_WEB_TOOLS_CAMOUFOX_BASE_URL (operator-set remote Camoufox server).
+ * Empty/undefined → unset (local bridge). Accepts a bare `host:port` (the
+ * common operator shorthand) and normalizes it to `http://host:port`; full
+ * http(s) URLs are accepted so a TLS-terminated server can be addressed.
+ * Fails closed (E_CONFIG) on anything that would silently change the target:
+ * other schemes (notably ws/wss — the protocol is HTTP), embedded credentials,
+ * query strings, fragments, and scheme-less values that are not host:port.
+ * Trailing slashes are stripped so endpoint joins never produce `//path`.
+ */
+export function parseCamoufoxServer(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  // Bare host:port shorthand: no scheme, exactly one colon-separated port.
+  if (/^[a-z0-9.-]+:\d{1,5}$/i.test(value)) return `http://${value}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new WebToolsError("E_CONFIG", "Invalid PI_WEB_TOOLS_CAMOUFOX_BASE_URL: not a valid URL or host:port", {
+      hint: "Use host:port (e.g. 10.8.0.2:9377) or a full http(s) URL. The Camoufox server protocol is HTTP, not WebSocket.",
+    });
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new WebToolsError("E_CONFIG", `Invalid PI_WEB_TOOLS_CAMOUFOX_BASE_URL: scheme must be http: or https:, got ${parsed.protocol}`, {
+      hint: "The remote Camoufox server speaks an HTTP REST API; pass http://host:port, not a ws:// endpoint.",
+    });
+  }
+  if (parsed.username || parsed.password) {
+    throw new WebToolsError("E_CONFIG", "Invalid PI_WEB_TOOLS_CAMOUFOX_BASE_URL: embedded credentials (user:pass@) are not supported", {
+      hint: "Set the server's bearer key in the environment (PI_WEB_TOOLS_CAMOUFOX_API_KEY), not in the URL.",
+    });
+  }
+  if (parsed.search || parsed.hash) {
+    throw new WebToolsError("E_CONFIG", "Invalid PI_WEB_TOOLS_CAMOUFOX_BASE_URL: query strings and fragments would corrupt the API path join", {
+      hint: "Use a bare base URL without ?query or #fragment.",
+    });
+  }
+  return value.replace(/\/+$/, "");
+}
+
 function intEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const raw = env[name];
   if (!raw) return fallback;
@@ -115,6 +164,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   // Throws E_CONFIG on malformed values (fail closed, mirroring the allowlist).
   const firecrawlBaseUrl = parseFirecrawlBaseUrl(env.PI_WEB_TOOLS_FIRECRAWL_BASE_URL);
+  const camoufoxServer = parseCamoufoxServer(env.PI_WEB_TOOLS_CAMOUFOX_BASE_URL);
+  const camoufoxApiKey = env.PI_WEB_TOOLS_CAMOUFOX_API_KEY?.trim() || undefined;
 
   return {
     serperApiKey,
@@ -123,6 +174,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     firecrawlBaseUrl,
     searchProvider,
     renderer,
+    camoufoxServer,
+    camoufoxApiKey,
     rawEnabled: boolEnv(env, "PI_WEB_TOOLS_RAW"),
     cacheTtlMs: intEnv(env, "PI_WEB_TOOLS_CACHE_TTL_MS", 300_000),
     maxCallsPerSession: intEnv(env, "PI_WEB_TOOLS_MAX_CALLS_PER_SESSION", 0),
@@ -163,7 +216,7 @@ export function maskKey(key: string | undefined): string | undefined {
 /** Redact any key-like values that might appear in an error/header object. */
 export function redactSecrets(text: string, config: Config): string {
   let out = text;
-  for (const key of [config.serperApiKey, config.braveApiKey, config.firecrawlApiKey]) {
+  for (const key of [config.serperApiKey, config.braveApiKey, config.firecrawlApiKey, config.camoufoxApiKey]) {
     if (key && out.includes(key)) out = out.split(key).join("***REDACTED***");
   }
   return out;
