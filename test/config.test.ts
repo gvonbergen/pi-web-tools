@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIRECRAWL_DEFAULT_BASE_URL, loadConfig, maskKey, parseFirecrawlBaseUrl, redactSecrets } from "../src/config.ts";
+import { FIRECRAWL_DEFAULT_BASE_URL, loadConfig, maskKey, parseCamoufoxServer, parseFirecrawlBaseUrl, redactSecrets } from "../src/config.ts";
 
 describe("config", () => {
   it("defaults to serper when both keys exist (captain D1)", () => {
@@ -89,5 +89,41 @@ describe("config", () => {
   it("redacts secrets from text", () => {
     const cfg = loadConfig({ SERPER_API_KEY: "supersecret" } as unknown as NodeJS.ProcessEnv);
     expect(redactSecrets("failed with key supersecret oh no", cfg)).not.toContain("supersecret");
+  });
+
+  it("remote Camoufox server is unset by default (local bridge preserved)", () => {
+    expect(loadConfig({} as unknown as NodeJS.ProcessEnv).camoufoxServer).toBeUndefined();
+    expect(parseCamoufoxServer(undefined)).toBeUndefined();
+    expect(parseCamoufoxServer("   ")).toBeUndefined();
+  });
+
+  it("normalizes the host:port env shorthand to an http base URL", () => {
+    expect(parseCamoufoxServer("10.8.0.2:9377")).toBe("http://10.8.0.2:9377");
+    const cfg = loadConfig({ PI_WEB_TOOLS_CAMOUFOX_SERVER: "10.8.0.2:9377" } as unknown as NodeJS.ProcessEnv);
+    expect(cfg.camoufoxServer).toBe("http://10.8.0.2:9377");
+  });
+
+  it("accepts full http(s) URLs and strips trailing slashes", () => {
+    expect(parseCamoufoxServer("http://10.8.0.2:9377")).toBe("http://10.8.0.2:9377");
+    expect(parseCamoufoxServer(" http://camoufox.internal:9377/ ")).toBe("http://camoufox.internal:9377");
+    expect(parseCamoufoxServer("https://camoufox.example.com:9377///")).toBe("https://camoufox.example.com:9377");
+    expect(parseCamoufoxServer("http://camoufox.internal:9377/api")).toBe("http://camoufox.internal:9377/api");
+  });
+
+  it("reads the optional Camoufox server key", () => {
+    const cfg = loadConfig({ PI_WEB_TOOLS_CAMOUFOX_SERVER: "10.8.0.2:9377", PI_WEB_TOOLS_CAMOUFOX_API_KEY: "cam-key" } as unknown as NodeJS.ProcessEnv);
+    expect(cfg.camoufoxApiKey).toBe("cam-key");
+    expect(redactSecrets("auth cam-key rejected", cfg)).not.toContain("cam-key");
+  });
+
+  it("fails closed (E_CONFIG) on malformed remote Camoufox servers", () => {
+    expect(() => parseCamoufoxServer("ws://10.8.0.2:9377/ws")).toThrow(/scheme/); // protocol is HTTP, not WebSocket
+    expect(() => parseCamoufoxServer("wss://10.8.0.2:9377")).toThrow(/scheme/);
+    expect(() => parseCamoufoxServer("ftp://10.8.0.2:9377")).toThrow(/scheme/);
+    expect(() => parseCamoufoxServer("not a url")).toThrow(/PI_WEB_TOOLS_CAMOUFOX_SERVER/);
+    expect(() => parseCamoufoxServer("10.8.0.2")).toThrow(/host:port/); // bare host without a port
+    expect(() => parseCamoufoxServer("http://user:pass@10.8.0.2:9377")).toThrow(/credentials/);
+    expect(() => parseCamoufoxServer("http://10.8.0.2:9377/?token=x")).toThrow(/query/);
+    expect(() => parseCamoufoxServer("http://10.8.0.2:9377/#f")).toThrow(/fragment/);
   });
 });

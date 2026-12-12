@@ -11,7 +11,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { loadConfig, maskKey } from "../src/config.ts";
 import { describeError, WebToolsError } from "../src/errors.ts";
-import { autoFetch, isCustomFirecrawlEndpoint, lightFetch, probeCamoufox, renderedFetch } from "../src/fetch/rendered.ts";
+import { autoFetch, isCustomFirecrawlEndpoint, lightFetch, probeCamoufox, probeCamoufoxServer, renderedFetch } from "../src/fetch/rendered.ts";
 import { clampMapLimit, firecrawlMapEndpoint, mapSite, MAP_LIMIT_DEFAULT, MAP_LIMIT_MAX } from "../src/fetch/map.ts";
 import { formatFetchMarkdown, formatMapMarkdown, formatPlacesMarkdown, formatSearchMarkdown, WebToolsCore } from "../src/registry.ts";
 import { StringEnum } from "../src/stringenum.ts";
@@ -30,6 +30,7 @@ export default function piWebTools(pi: ExtensionAPI): void {
   const config = loadConfig();
   const core = new WebToolsCore(config);
   let camoufoxAvailable: boolean | undefined; // probed lazily
+  let camoufoxServerHealthy: boolean | undefined; // probed lazily (remote mode)
   let webFetchMaxBytesWarned = false; // one-time deprecation note for the maxBytes alias
 
   // ─── shared schema fragments ──────────────────────────────────────────────
@@ -181,18 +182,29 @@ export default function piWebTools(pi: ExtensionAPI): void {
         } else if (tier === "rendered") {
           const renderer = core.rendererFor(args.renderer);
           if (renderer === "camoufox") {
-            camoufoxAvailable ??= await probeCamoufox(config.python);
-            if (!camoufoxAvailable && !config.firecrawlApiKey && !isCustomFirecrawlEndpoint(config.firecrawlBaseUrl)) {
-              throw new WebToolsError("E_RENDERER_UNAVAILABLE", "Camoufox is not installed and no Firecrawl renderer is configured", {
-                hint: 'Install camoufox: pip install "camoufox[geoip]" && python -m camoufox fetch — or set PI_WEB_TOOLS_RENDERER=firecrawl with FIRE_CRAWL_API_KEY (cloud) or PI_WEB_TOOLS_FIRECRAWL_BASE_URL (keyless self-hosted server).',
-              });
+            if (config.camoufoxServer) {
+              // Remote mode: the operator chose a server, so availability is the
+              // server's health, not a local camoufox install.
+              camoufoxServerHealthy ??= await probeCamoufoxServer(config.camoufoxServer, { apiKey: config.camoufoxApiKey, timeoutMs: 5_000 });
+              if (!camoufoxServerHealthy) {
+                throw new WebToolsError("E_RENDERER_UNAVAILABLE", `Remote Camoufox server ${config.camoufoxServer.replace(/^https?:\/\//, "")} is not answering /health`, {
+                  hint: "Start the server, then check PI_WEB_TOOLS_CAMOUFOX_SERVER. The local bridge is not used when a remote server is configured.",
+                });
+              }
+            } else {
+              camoufoxAvailable ??= await probeCamoufox(config.python);
+              if (!camoufoxAvailable && !config.firecrawlApiKey && !isCustomFirecrawlEndpoint(config.firecrawlBaseUrl)) {
+                throw new WebToolsError("E_RENDERER_UNAVAILABLE", "Camoufox is not installed and no Firecrawl renderer is configured", {
+                  hint: 'Install camoufox: pip install "camoufox[geoip]" && python -m camoufox fetch — or set PI_WEB_TOOLS_RENDERER=firecrawl with FIRE_CRAWL_API_KEY (cloud) or PI_WEB_TOOLS_FIRECRAWL_BASE_URL (keyless self-hosted server).',
+                });
+              }
             }
           }
-          result = await renderedFetch(args.url, { ...guard, renderer, firecrawlApiKey: config.firecrawlApiKey, firecrawlBaseUrl: config.firecrawlBaseUrl, python: config.python });
+          result = await renderedFetch(args.url, { ...guard, renderer, firecrawlApiKey: config.firecrawlApiKey, firecrawlBaseUrl: config.firecrawlBaseUrl, camoufoxServer: config.camoufoxServer, camoufoxApiKey: config.camoufoxApiKey, python: config.python });
           core.chargeCall(renderer);
         } else {
           const renderer = core.rendererFor(args.renderer);
-          result = await autoFetch(args.url, { ...guard, renderer, firecrawlApiKey: config.firecrawlApiKey, firecrawlBaseUrl: config.firecrawlBaseUrl, python: config.python });
+          result = await autoFetch(args.url, { ...guard, renderer, firecrawlApiKey: config.firecrawlApiKey, firecrawlBaseUrl: config.firecrawlBaseUrl, camoufoxServer: config.camoufoxServer, camoufoxApiKey: config.camoufoxApiKey, python: config.python });
           if (result.tier === "rendered") core.chargeCall(result.provider);
         }
         if (maxBytesDeprecated) {
@@ -310,14 +322,16 @@ export default function piWebTools(pi: ExtensionAPI): void {
   pi.registerCommand("web-tools-status", {
     description: "Show pi-web-tools provider/renderer status and session counters",
     handler: async (_args, ctx) => {
-      const camoufox = camoufoxAvailable ?? (await probeCamoufox(config.python));
-      camoufoxAvailable = camoufox;
+      const camoufoxRemote = config.camoufoxServer
+        ? (camoufoxServerHealthy ??= await probeCamoufoxServer(config.camoufoxServer, { apiKey: config.camoufoxApiKey, timeoutMs: 5_000 }))
+        : undefined;
+      const camoufox = config.camoufoxServer ? undefined : (camoufoxAvailable ??= await probeCamoufox(config.python));
       const lines = [
         "pi-web-tools status:",
         `  serper:    ${config.serperApiKey ? `enabled (key ${maskKey(config.serperApiKey)})` : "not configured (SERPER_API_KEY)"}`,
         `  brave:     ${config.braveApiKey ? `enabled (key ${maskKey(config.braveApiKey)})` : "not configured (BRAVE_API_KEY)"}`,
         `  firecrawl: ${config.firecrawlApiKey ? `enabled (key ${maskKey(config.firecrawlApiKey)}, endpoint ${config.firecrawlBaseUrl})` : isCustomFirecrawlEndpoint(config.firecrawlBaseUrl) ? `enabled keyless (self-hosted endpoint ${config.firecrawlBaseUrl})` : `not configured (FIRE_CRAWL_API_KEY; endpoint ${config.firecrawlBaseUrl})`}`,
-        `  camoufox:  ${camoufox ? "available" : "not installed (python bridge probe failed)"}`,
+        `  camoufox:  ${config.camoufoxServer ? `remote ${config.camoufoxServer} (${camoufoxRemote ? "reachable" : "unreachable /health"}${config.camoufoxApiKey ? `, key ${maskKey(config.camoufoxApiKey)}` : ", no key"})` : camoufox ? "available (local bridge)" : "not installed (python bridge probe failed)"}`,
         `  web_map:   ${config.firecrawlApiKey || isCustomFirecrawlEndpoint(config.firecrawlBaseUrl) ? `enabled (${firecrawlMapEndpoint(config.firecrawlBaseUrl)})` : "unavailable (needs FIRE_CRAWL_API_KEY or PI_WEB_TOOLS_FIRECRAWL_BASE_URL)"}`,
         `  default search provider: ${config.searchProvider ?? "(none — search will error until a key is set)"}`,
         `  default renderer: ${core.rendererFor()}${config.renderer ? " (operator-set)" : ""}`,

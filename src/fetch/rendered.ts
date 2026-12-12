@@ -65,6 +65,15 @@ export interface RenderedFetchOptions extends UrlGuardOptions {
   firecrawlApiKey?: string;
   /** Firecrawl server base URL; defaults to the cloud endpoint. */
   firecrawlBaseUrl?: string;
+  /**
+   * Remote Camoufox server base URL (operator-configured, e.g.
+   * `http://10.8.0.2:9377`). When set, the camoufox renderer drives that server
+   * over its HTTP API instead of spawning the local Python bridge, and a
+   * connection failure never falls back to a local browser.
+   */
+  camoufoxServer?: string;
+  /** Optional bearer key for a key-gated remote Camoufox server. */
+  camoufoxApiKey?: string;
   python: string;
   /** Test hook: override the bridge script path. */
   bridgeScript?: string;
@@ -120,6 +129,7 @@ export async function renderedFetch(rawUrl: string, opts: RenderedFetchOptions):
     }
     return firecrawlFetch(rawUrl, opts);
   }
+  if (opts.camoufoxServer) return camoufoxServerFetch(rawUrl, opts);
   return camoufoxFetch(rawUrl, opts);
 }
 
@@ -287,12 +297,210 @@ async function camoufoxFetch(rawUrl: string, opts: RenderedFetchOptions): Promis
   };
 }
 
-// ─── auto escalation ─────────────────────────────────────────────────────────
+// ─── Camoufox (remote server; opt-in via PI_WEB_TOOLS_CAMOUFOX_SERVER) ─────
+
+/**
+ * One JSON request against the remote Camoufox server API. The server is an
+ * HTTP REST service (camofox-browser), not a Playwright WebSocket endpoint, so
+ * there is no ws path to guess: every call is a plain HTTP request under the
+ * configured base URL.
+ */
+async function camoufoxServerRequest(
+  server: string,
+  path: string,
+  init: { method: string; body?: unknown; apiKey?: string; signal?: AbortSignal },
+): Promise<{ status: number; json: any }> {
+  const res = await fetch(`${server}${path}`, {
+    method: init.method,
+    headers: {
+      ...(init.apiKey ? { authorization: `Bearer ${init.apiKey}` } : {}),
+      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    ...(init.signal ? { signal: init.signal } : {}),
+  });
+  const text = await res.text().catch(() => "");
+  let json: any = undefined;
+  try {
+    json = text ? JSON.parse(text) : undefined;
+  } catch {
+    json = undefined;
+  }
+  return { status: res.status, json };
+}
+
+/**
+ * True when the remote Camoufox server answers its health endpoint. Used for
+ * status reporting and for the renderer-availability check, which must not
+ * require a local camoufox install when the operator chose a remote server.
+ */
+export async function probeCamoufoxServer(
+  server: string,
+  opts?: { apiKey?: string; timeoutMs?: number },
+): Promise<boolean> {
+  try {
+    const { status, json } = await camoufoxServerRequest(server, "/health", {
+      method: "GET",
+      apiKey: opts?.apiKey,
+      signal: AbortSignal.timeout(opts?.timeoutMs ?? 5_000),
+    });
+    return status === 200 && json?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Memoized browser-start flag: POST /start is idempotent, so run it once. */
+let camoufoxServerStarted: Promise<void> | undefined;
+
+/** Test hook: forget the memoized "browser started" state. */
+export function resetCamoufoxServerStart(): void {
+  camoufoxServerStarted = undefined;
+}
+
+async function ensureCamoufoxServerBrowser(
+  server: string,
+  apiKey: string | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  camoufoxServerStarted ??= (async () => {
+    const { status, json } = await camoufoxServerRequest(server, "/start", { method: "POST", body: {}, apiKey, signal });
+    if (status !== 200) throw camoufoxServerError(status, json, server);
+  })().catch((err) => {
+    // Never cache a failed start: the next request must retry, not inherit the
+    // same rejected promise for the life of the process.
+    camoufoxServerStarted = undefined;
+    throw err;
+  });
+  return camoufoxServerStarted;
+}
+
+/** Map a Camoufox server HTTP failure onto a stable tool error code. */
+function camoufoxServerError(status: number, json: any, server: string): WebToolsError {
+  const detail = typeof json?.error === "string" ? json.error.slice(0, 200) : "";
+  const host = server.replace(/^https?:\/\//, "");
+  if (status === 401 || status === 403) {
+    return new WebToolsError("E_INVALID_KEY", `Remote Camoufox server ${host} rejected the API key`, {
+      hint: "Check PI_WEB_TOOLS_CAMOUFOX_API_KEY against the server's CAMOFOX_API_KEY / CAMOFOX_ACCESS_KEY.",
+    });
+  }
+  return new WebToolsError("E_UPSTREAM", `Remote Camoufox server ${host} returned HTTP ${status}${detail ? `: ${detail}` : ""}`);
+}
+
+/**
+ * Render through an operator-configured remote Camoufox server. Session
+ * ownership is explicit: the request creates its own session (a unique userId)
+ * and closes only that session's tab and state. The shared server process is
+ * never stopped — `POST /stop` closes every session on the server, so this
+ * client must not call it.
+ */
+export async function camoufoxServerFetch(rawUrl: string, opts: RenderedFetchOptions): Promise<FetchResult> {
+  const server = (opts.camoufoxServer ?? "").replace(/\/+$/, "");
+  /** Host-only form for error text: no credentials, no scheme noise. */
+  const host = server.replace(/^https?:\/\//, "");
+  if (opts.signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
+  // Remote rendering is slower than the local bridge; give it the same budget
+  // the Firecrawl tier gets, bounded by the caller's abort signal.
+  const budget = AbortSignal.timeout(opts.timeoutMs * 4);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, budget]) : budget;
+  // Per-request session id we own; never derived from the target URL.
+  const userId = `pi-web-tools-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+  const sessionKey = "pi-web-tools";
+
+  const remoteOpts = { method: "POST" as const, apiKey: opts.camoufoxApiKey, signal };
+  let tabId: string | undefined;
+  let page: { html?: string; url?: string; title?: string } | undefined;
+  try {
+    await ensureCamoufoxServerBrowser(server, opts.camoufoxApiKey, signal);
+    const opened = await camoufoxServerRequest(server, "/tabs", {
+      ...remoteOpts,
+      body: { userId, sessionKey, url: rawUrl },
+    });
+    if (opened.status !== 200) throw camoufoxServerError(opened.status, opened.json, server);
+    tabId = typeof opened.json?.tabId === "string" ? opened.json.tabId : undefined;
+    if (!tabId) throw new WebToolsError("E_RENDERER_UNAVAILABLE", "Remote Camoufox server opened no tab");
+
+    const evaluated = await camoufoxServerRequest(server, `/tabs/${encodeURIComponent(tabId)}/evaluate`, {
+      ...remoteOpts,
+      body: {
+        userId,
+        // One round trip for html/url/title. The expression is a fixed literal
+        // (never page-derived), wrapped in an IIFE as the API requires.
+        expression: "(() => ({ html: document.documentElement.outerHTML, url: location.href, title: document.title }))()",
+        timeoutMs: Math.min(900_000, Math.max(1_000, opts.timeoutMs * 3)),
+      },
+    });
+    if (evaluated.status !== 200) throw camoufoxServerError(evaluated.status, evaluated.json, server);
+    if (evaluated.json?.ok !== true) {
+      throw new WebToolsError("E_RENDERER_UNAVAILABLE", `Remote Camoufox server evaluate failed: ${String(evaluated.json?.error ?? "unknown error").slice(0, 200)}`);
+    }
+    page = evaluated.json.result;
+  } catch (err) {
+    if (err instanceof WebToolsError) {
+      if (signal.aborted && !opts.signal?.aborted) throw new WebToolsError("E_TIMEOUT", `Remote Camoufox server ${host} timed out`);
+      throw err;
+    }
+    if (opts.signal?.aborted) throw new WebToolsError("E_CANCELLED", "Cancelled");
+    const e = err as Error;
+    if (e.name === "TimeoutError" || e.name === "AbortError") {
+      throw new WebToolsError("E_TIMEOUT", `Remote Camoufox server ${host} timed out`);
+    }
+    // Remote was explicitly chosen: report it, never launch a local browser.
+    throw new WebToolsError("E_RENDERER_UNAVAILABLE", `Cannot reach remote Camoufox server ${host}: ${e.message}`, {
+      hint: "Verify the server is running and PI_WEB_TOOLS_CAMOUFOX_SERVER points at its API port. The local bridge is not used when a remote server is configured.",
+    });
+  } finally {
+    // Clean up only what this request created. Best-effort, bounded, and never
+    // a server-wide stop: closing our tab and destroying our own session.
+    if (tabId) {
+      await camoufoxServerRequest(server, `/tabs/${encodeURIComponent(tabId)}?userId=${encodeURIComponent(userId)}`, {
+        method: "DELETE",
+        apiKey: opts.camoufoxApiKey,
+        signal: AbortSignal.timeout(5_000),
+      }).catch(() => undefined);
+    }
+    await camoufoxServerRequest(server, `/sessions/${encodeURIComponent(userId)}`, {
+      method: "DELETE",
+      apiKey: opts.camoufoxApiKey,
+      signal: AbortSignal.timeout(5_000),
+    }).catch(() => undefined);
+  }
+
+  const html = page?.html;
+  if (typeof html !== "string" || !html) {
+    throw new WebToolsError("E_RENDERER_UNAVAILABLE", "Remote Camoufox server returned no content");
+  }
+  if (Buffer.byteLength(html, "utf8") > opts.rawBodyMaxBytes) {
+    throw new WebToolsError("E_RAW_TOO_LARGE", `Rendered page HTML exceeds the raw-response safety cap of ${opts.rawBodyMaxBytes} bytes`, { hint: "This safety cap is independent of the per-call maxChars content cap (operator env: PI_WEB_TOOLS_RAW_BODY_MAX_BYTES)." });
+  }
+  const finalUrl = typeof page?.url === "string" && page.url ? page.url : rawUrl;
+  const extracted = extractHtml(html, finalUrl);
+  const markdown = extracted.markdown || (html.length < 2000 ? "```html\n" + html + "\n```" : "");
+  const capped = capContent(markdown, opts.maxChars);
+  const egressWarning = "Rendered remotely via a Camoufox server: page content was fetched by a remote service (egress).";
+  return {
+    url: rawUrl,
+    finalUrl,
+    title: extracted.title ?? page?.title,
+    markdown: capped.markdown,
+    metadata: extracted.metadata,
+    tier: "rendered",
+    provider: "camoufox",
+    fetchedAt: new Date().toISOString(),
+    truncated: capped.truncated,
+    bytes: Buffer.byteLength(html, "utf8"),
+    warning: capped.warning ? `${egressWarning} ${capped.warning}` : egressWarning,
+  };
+}
+
+// ─── auto escalation ─────────────────────────────────────────────────────────────
 
 export interface AutoFetchOptions extends UrlGuardOptions {
   renderer: "camoufox" | "firecrawl";
   firecrawlApiKey?: string;
   firecrawlBaseUrl?: string;
+  camoufoxServer?: string;
+  camoufoxApiKey?: string;
   python: string;
   /** Independent raw-response safety cap (see LightFetchOptions.rawBodyMaxBytes). */
   rawBodyMaxBytes: number;
