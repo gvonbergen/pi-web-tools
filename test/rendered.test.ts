@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebToolsError } from "../src/errors.ts";
-import { firecrawlScrapeEndpoint, isCustomFirecrawlEndpoint, autoFetch, camoufoxServerFetch, probeCamoufox, probeCamoufoxServer, renderedFetch, resetCamoufoxServerStart, runCamoufoxBridge } from "../src/fetch/rendered.ts";
+import { firecrawlScrapeEndpoint, isCustomFirecrawlEndpoint, autoFetch, camoufoxServerFetch, probeCamoufox, probeCamoufoxServer, renderedFetch, runCamoufoxBridge } from "../src/fetch/rendered.ts";
 
 const GUARD = { allowLocalNetworks: true, rawBodyMaxBytes: 32 * 1024 * 1024 };
 
@@ -288,13 +288,13 @@ describe("remote camoufox server client", () => {
 
   /** Mock the camofox-browser HTTP API; records every call for assertions. */
   function mockServer(handler: (method: string, path: string, body: any) => { status?: number; json?: unknown }) {
-    const calls: Array<{ method: string; path: string; body?: any }> = [];
+    const calls: Array<{ method: string; path: string; body?: any; authorization: string | null }> = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit) => {
         const u = new URL(url);
         const body = init.body ? JSON.parse(String(init.body)) : undefined;
-        calls.push({ method: init.method ?? "GET", path: u.pathname, body });
+        calls.push({ method: init.method ?? "GET", path: u.pathname, body, authorization: new Headers(init.headers).get("authorization") });
         const out = handler(init.method ?? "GET", u.pathname, body);
         return Response.json(out.json ?? {}, { status: out.status ?? 200 });
       }),
@@ -303,9 +303,6 @@ describe("remote camoufox server client", () => {
   }
 
   const pageResult = { ok: true, result: { html: "<html><head><title>T</title></head><body><p>Rendered remotely</p></body></html>", url: "https://example.com/", title: "T" } };
-
-  beforeEach(() => resetCamoufoxServerStart());
-  afterEach(() => resetCamoufoxServerStart());
 
   it("drives the HTTP API and cleans up only its own session", async () => {
     const calls = mockServer((_m, path, body) => {
@@ -341,11 +338,52 @@ describe("remote camoufox server client", () => {
     );
   });
 
-  it("starts the shared browser once per process, not per request", async () => {
+  it("re-issues the idempotent /start on every request so a restarted server is re-started", async () => {
     const calls = mockServer((_m, path, body) => (path === "/tabs" ? { json: { tabId: "t", url: body.url } } : path.endsWith("/evaluate") ? { json: pageResult } : { json: { ok: true } }));
     await renderedFetch("https://example.com", opts);
     await renderedFetch("https://example.org", opts);
-    expect(calls.filter((c) => c.path === "/start")).toHaveLength(1);
+    expect(calls.filter((c) => c.path === "/start")).toHaveLength(2);
+  });
+
+  it("sends the bearer key on every route, including both cleanup DELETEs", async () => {
+    const calls = mockServer((_m, path, body) => (path === "/tabs" ? { json: { tabId: "t", url: body.url } } : path.endsWith("/evaluate") ? { json: pageResult } : { json: { ok: true } }));
+    await renderedFetch("https://example.com", { ...opts, camoufoxApiKey: "sekret" });
+    await probeCamoufoxServer(SERVER, { apiKey: "sekret" });
+    const keys = calls.map((c) => `${c.method} ${c.path.replace(/\/sessions\/.*/, "/sessions/{id}")}`);
+    expect(keys).toEqual(["POST /start", "POST /tabs", "POST /tabs/t/evaluate", "DELETE /tabs/t", "DELETE /sessions/{id}", "GET /health"]);
+    expect(calls.map((c) => c.authorization)).toEqual(Array(6).fill("Bearer sekret"));
+  });
+
+  it("sends no Authorization header at all when no key is configured", async () => {
+    const calls = mockServer((_m, path, body) => (path === "/tabs" ? { json: { tabId: "t", url: body.url } } : path.endsWith("/evaluate") ? { json: pageResult } : { json: { ok: true } }));
+    await renderedFetch("https://example.com", opts);
+    await probeCamoufoxServer(SERVER);
+    expect(calls).toHaveLength(6);
+    expect(calls.map((c) => c.authorization)).toEqual(Array(6).fill(null));
+  });
+
+  it("aborts reading an oversized remote response instead of buffering it", async () => {
+    let pulled = 0;
+    const chunk = new Uint8Array(64 * 1024).fill(120);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/evaluate")) {
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled++;
+            if (pulled > 1000) controller.close();
+            else controller.enqueue(chunk);
+          },
+        });
+        return new Response(body, { status: 200 });
+      }
+      if (path === "/tabs") return Response.json({ tabId: "t" });
+      void init;
+      return Response.json({ ok: true });
+    }));
+    // transport cap = 1024 * 6 + 64 KiB ≈ 70 KiB; an unbounded read would pull all 1000 chunks (~64 MiB).
+    await expect(renderedFetch("https://example.com", { ...opts, rawBodyMaxBytes: 1024 })).rejects.toMatchObject({ code: "E_RAW_TOO_LARGE" });
+    expect(pulled).toBeLessThan(10);
   });
 
   it("reports an unreachable server without launching a local browser", async () => {
@@ -407,11 +445,13 @@ describe("remote camoufox server client", () => {
 
   it("probes the remote health endpoint", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true, engine: "camoufox", browserConnected: true })));
-    expect(await probeCamoufoxServer(SERVER)).toBe(true);
+    expect(await probeCamoufoxServer(SERVER)).toBe("ok");
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false }, { status: 503 })));
-    expect(await probeCamoufoxServer(SERVER)).toBe(false);
+    expect(await probeCamoufoxServer(SERVER)).toBe("unreachable");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "unauthorized" }, { status: 401 })));
+    expect(await probeCamoufoxServer(SERVER)).toBe("unauthorized");
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("ECONNREFUSED"); }));
-    expect(await probeCamoufoxServer(SERVER)).toBe(false);
+    expect(await probeCamoufoxServer(SERVER)).toBe("unreachable");
   });
 
   it("keeps using the local bridge when no server is configured", async () => {

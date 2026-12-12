@@ -54,7 +54,7 @@ describe.skipIf(!has(process.env, "FIRE_CRAWL_API_KEY"))("firecrawl live", () =>
 describe.skipIf(!has(process.env, "PI_WEB_TOOLS_CAMOUFOX_BASE_URL"))("remote camoufox server live", () => {
   const server = config.camoufoxServer;
   it("renders a benign page and cleans up its own session", async () => {
-    expect(await probeCamoufoxServer(server!, { apiKey: config.camoufoxApiKey })).toBe(true);
+    expect(await probeCamoufoxServer(server!, { apiKey: config.camoufoxApiKey })).toBe("ok");
     const result = await camoufoxServerFetch("https://example.com", {
       renderer: "camoufox",
       camoufoxServer: server,

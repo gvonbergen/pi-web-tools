@@ -308,7 +308,7 @@ async function camoufoxFetch(rawUrl: string, opts: RenderedFetchOptions): Promis
 async function camoufoxServerRequest(
   server: string,
   path: string,
-  init: { method: string; body?: unknown; apiKey?: string; signal?: AbortSignal },
+  init: { method: string; body?: unknown; apiKey?: string; signal?: AbortSignal; maxResponseBytes?: number },
 ): Promise<{ status: number; json: any }> {
   const res = await fetch(`${server}${path}`, {
     method: init.method,
@@ -319,7 +319,7 @@ async function camoufoxServerRequest(
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     ...(init.signal ? { signal: init.signal } : {}),
   });
-  const text = await res.text().catch(() => "");
+  const text = await readBoundedText(res, init.maxResponseBytes ?? CAMOUFOX_SERVER_SMALL_RESPONSE_BYTES);
   let json: any = undefined;
   try {
     json = text ? JSON.parse(text) : undefined;
@@ -329,50 +329,77 @@ async function camoufoxServerRequest(
   return { status: res.status, json };
 }
 
+/** Control-plane responses (health, start, tabs, cleanup) are tiny JSON. */
+const CAMOUFOX_SERVER_SMALL_RESPONSE_BYTES = 64 * 1024;
+
 /**
- * True when the remote Camoufox server answers its health endpoint. Used for
- * status reporting and for the renderer-availability check, which must not
- * require a local camoufox install when the operator chose a remote server.
+ * Read a response body with a hard byte limit, aborting the stream as soon as
+ * the limit is exceeded so a hostile page cannot buffer unbounded memory.
+ */
+async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+  const tooLarge = () =>
+    new WebToolsError("E_RAW_TOO_LARGE", `Remote Camoufox server response exceeds the transport safety cap of ${maxBytes} bytes`, {
+      hint: "This safety cap derives from the raw-response cap (operator env: PI_WEB_TOOLS_RAW_BODY_MAX_BYTES).",
+    });
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    if (err instanceof WebToolsError) throw err;
+    return "";
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export type CamoufoxServerProbe = "ok" | "unauthorized" | "unreachable";
+
+/**
+ * Probe the remote Camoufox server's health endpoint. Used for status
+ * reporting; a rejected key is distinguished from an unreachable server so a
+ * bad PI_WEB_TOOLS_CAMOUFOX_API_KEY is not reported as an outage.
  */
 export async function probeCamoufoxServer(
   server: string,
   opts?: { apiKey?: string; timeoutMs?: number },
-): Promise<boolean> {
+): Promise<CamoufoxServerProbe> {
   try {
     const { status, json } = await camoufoxServerRequest(server, "/health", {
       method: "GET",
       apiKey: opts?.apiKey,
       signal: AbortSignal.timeout(opts?.timeoutMs ?? 5_000),
     });
-    return status === 200 && json?.ok === true;
+    if (status === 401 || status === 403) return "unauthorized";
+    return status === 200 && json?.ok === true ? "ok" : "unreachable";
   } catch {
-    return false;
+    return "unreachable";
   }
 }
 
-/** Memoized browser-start flag: POST /start is idempotent, so run it once. */
-let camoufoxServerStarted: Promise<void> | undefined;
-
-/** Test hook: forget the memoized "browser started" state. */
-export function resetCamoufoxServerStart(): void {
-  camoufoxServerStarted = undefined;
-}
-
+/** POST /start is idempotent, so every request issues it: a restarted server is re-started. */
 async function ensureCamoufoxServerBrowser(
   server: string,
   apiKey: string | undefined,
   signal: AbortSignal,
 ): Promise<void> {
-  camoufoxServerStarted ??= (async () => {
-    const { status, json } = await camoufoxServerRequest(server, "/start", { method: "POST", body: {}, apiKey, signal });
-    if (status !== 200) throw camoufoxServerError(status, json, server);
-  })().catch((err) => {
-    // Never cache a failed start: the next request must retry, not inherit the
-    // same rejected promise for the life of the process.
-    camoufoxServerStarted = undefined;
-    throw err;
-  });
-  return camoufoxServerStarted;
+  const { status, json } = await camoufoxServerRequest(server, "/start", { method: "POST", body: {}, apiKey, signal });
+  if (status !== 200) throw camoufoxServerError(status, json, server);
 }
 
 /** Map a Camoufox server HTTP failure onto a stable tool error code. */
@@ -422,6 +449,8 @@ export async function camoufoxServerFetch(rawUrl: string, opts: RenderedFetchOpt
 
     const evaluated = await camoufoxServerRequest(server, `/tabs/${encodeURIComponent(tabId)}/evaluate`, {
       ...remoteOpts,
+      // JSON escaping can inflate HTML up to ~6x; same transport bound as the local bridge.
+      maxResponseBytes: opts.rawBodyMaxBytes * 6 + 64 * 1024,
       body: {
         userId,
         // One round trip for html/url/title. The expression is a fixed literal
