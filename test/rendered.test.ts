@@ -273,7 +273,7 @@ describe("camoufox probe + bridge", () => {
   });
 });
 
-// ─── remote Camoufox server (PI_WEB_TOOLS_CAMOUFOX_SERVER) ─────────────────
+// ─── remote Camoufox server (PI_WEB_TOOLS_CAMOUFOX_BASE_URL) ─────────────────
 
 describe("remote camoufox server client", () => {
   const SERVER = "http://camoufox.test:9377";

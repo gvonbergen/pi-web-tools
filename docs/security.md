@@ -37,7 +37,7 @@ pi-web-tools fetches untrusted web content and talks to paid third-party APIs. D
 - The Camoufox bridge and pdftotext are spawned with **argument arrays only** — no shell strings, nothing user-controlled is ever interpreted by a shell.
 - Each rendered fetch runs in a **fresh, isolated browser context** (no shared cookies/localStorage across sites) and the bridge always closes the browser; cancellation SIGKILLs the bridge so no orphan browser processes survive.
 - Camoufox capability is probed once per session with a cheap import check.
-- **Remote Camoufox server mode** (`PI_WEB_TOOLS_CAMOUFOX_SERVER`) spawns no subprocess at all: the renderer talks HTTP to the operator's server. It creates one session per request (`pi-web-tools-*`), closes only its own tab and session, and never calls `POST /stop`, which would tear down every other client's browser on the shared server.
+- **Remote Camoufox server mode** (`PI_WEB_TOOLS_CAMOUFOX_BASE_URL`) spawns no subprocess at all: the renderer talks HTTP to the operator's server. It creates one session per request (`pi-web-tools-*`), closes only its own tab and session, and never calls `POST /stop`, which would tear down every other client's browser on the shared server.
 
 ## Untrusted content
 

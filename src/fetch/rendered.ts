@@ -297,7 +297,7 @@ async function camoufoxFetch(rawUrl: string, opts: RenderedFetchOptions): Promis
   };
 }
 
-// ─── Camoufox (remote server; opt-in via PI_WEB_TOOLS_CAMOUFOX_SERVER) ─────
+// ─── Camoufox (remote server; opt-in via PI_WEB_TOOLS_CAMOUFOX_BASE_URL) ─────
 
 /**
  * One JSON request against the remote Camoufox server API. The server is an
@@ -447,7 +447,7 @@ export async function camoufoxServerFetch(rawUrl: string, opts: RenderedFetchOpt
     }
     // Remote was explicitly chosen: report it, never launch a local browser.
     throw new WebToolsError("E_RENDERER_UNAVAILABLE", `Cannot reach remote Camoufox server ${host}: ${e.message}`, {
-      hint: "Verify the server is running and PI_WEB_TOOLS_CAMOUFOX_SERVER points at its API port. The local bridge is not used when a remote server is configured.",
+      hint: "Verify the server is running and PI_WEB_TOOLS_CAMOUFOX_BASE_URL points at its API port. The local bridge is not used when a remote server is configured.",
     });
   } finally {
     // Clean up only what this request created. Best-effort, bounded, and never

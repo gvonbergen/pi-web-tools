@@ -188,7 +188,7 @@ export default function piWebTools(pi: ExtensionAPI): void {
               camoufoxServerHealthy ??= await probeCamoufoxServer(config.camoufoxServer, { apiKey: config.camoufoxApiKey, timeoutMs: 5_000 });
               if (!camoufoxServerHealthy) {
                 throw new WebToolsError("E_RENDERER_UNAVAILABLE", `Remote Camoufox server ${config.camoufoxServer.replace(/^https?:\/\//, "")} is not answering /health`, {
-                  hint: "Start the server, then check PI_WEB_TOOLS_CAMOUFOX_SERVER. The local bridge is not used when a remote server is configured.",
+                  hint: "Start the server, then check PI_WEB_TOOLS_CAMOUFOX_BASE_URL. The local bridge is not used when a remote server is configured.",
                 });
               }
             } else {

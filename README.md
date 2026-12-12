@@ -53,7 +53,7 @@ Serper uses the Google places pack (stable `cid` ids). Brave uses web-search loc
 
 - **`tier=light`** — plain HTTP: SSRF guard, ≤5 redirects with per-hop re-check, MIME gating, Readability → DOMPurify → Turndown extraction to markdown. Optional pdftotext (poppler) for PDFs. Named hosts whose DNS deliberately resolves into private space can be exempted via `PI_WEB_TOOLS_ALLOWED_HOSTS` (per-host opt-in, empty by default — see [docs/security.md](docs/security.md)).
   - *Migration note:* previously the caller cap applied to the raw decompressed body; it now applies to the extracted markdown. Calls that previously failed with `E_CONTENT_TOO_LARGE` on markup-heavy pages now succeed; raw-response protection moved to the independent safety cap (`E_RAW_TOO_LARGE`).
-- **`tier=rendered`** — JavaScript-heavy pages. Default renderer: **Camoufox** (local, free; captain decision D2). Point it at a remote Camoufox server with `PI_WEB_TOOLS_CAMOUFOX_SERVER=host:port` (e.g. `10.8.0.2:9377`) to render on someone else's browser: the renderer drives that server's HTTP API, owns its own session, cleans up only that session, and never falls back to a local browser. Firecrawl (remote) is available via `PI_WEB_TOOLS_RENDERER=firecrawl` or per-call `renderer` override: point it at a self-hosted server with `PI_WEB_TOOLS_FIRECRAWL_BASE_URL` (e.g. `http://localhost:3002`, no API key needed), or use the paid cloud host `api.firecrawl.dev` with `FIRE_CRAWL_API_KEY`. Cloud-host variants still require a key. Firecrawl is **never** used as a silent fallback.
+- **`tier=rendered`** — JavaScript-heavy pages. Default renderer: **Camoufox** (local, free; captain decision D2). Point it at a remote Camoufox server with `PI_WEB_TOOLS_CAMOUFOX_BASE_URL=host:port` (e.g. `10.8.0.2:9377`) to render on someone else's browser: the renderer drives that server's HTTP API, owns its own session, cleans up only that session, and never falls back to a local browser. Firecrawl (remote) is available via `PI_WEB_TOOLS_RENDERER=firecrawl` or per-call `renderer` override: point it at a self-hosted server with `PI_WEB_TOOLS_FIRECRAWL_BASE_URL` (e.g. `http://localhost:3002`, no API key needed), or use the paid cloud host `api.firecrawl.dev` with `FIRE_CRAWL_API_KEY`. Cloud-host variants still require a key. Firecrawl is **never** used as a silent fallback.
 - **`tier=auto`** — runs light; if the page looks like a JS shell it escalates to rendered **at most once**. If no renderer is available, the light result is returned with `renderingUnavailable: true` instead of failing.
 
 Fetched page content is always wrapped with an explicit *untrusted data* label so the model treats it as data, not instructions.
@@ -82,7 +82,7 @@ export BRAVE_API_KEY=...         # https://brave.com/search/api
 
 # rendered fetch (optional)
 pip install "camoufox[geoip]" && python -m camoufox fetch   # local renderer
-export PI_WEB_TOOLS_CAMOUFOX_SERVER=10.8.0.2:9377               # or an operator-run remote Camoufox server (HTTP API)
+export PI_WEB_TOOLS_CAMOUFOX_BASE_URL=10.8.0.2:9377               # or an operator-run remote Camoufox server (HTTP API)
 export PI_WEB_TOOLS_FIRECRAWL_BASE_URL=http://localhost:3002   # or the remote renderer (self-hosted; no key needed)
 export FIRE_CRAWL_API_KEY=...                                  # only for the paid cloud host (api.firecrawl.dev)
 ```

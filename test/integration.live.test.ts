@@ -51,7 +51,7 @@ describe.skipIf(!has(process.env, "FIRE_CRAWL_API_KEY"))("firecrawl live", () =>
   }, 30_000);
 });
 
-describe.skipIf(!has(process.env, "PI_WEB_TOOLS_CAMOUFOX_SERVER"))("remote camoufox server live", () => {
+describe.skipIf(!has(process.env, "PI_WEB_TOOLS_CAMOUFOX_BASE_URL"))("remote camoufox server live", () => {
   const server = config.camoufoxServer;
   it("renders a benign page and cleans up its own session", async () => {
     expect(await probeCamoufoxServer(server!, { apiKey: config.camoufoxApiKey })).toBe(true);

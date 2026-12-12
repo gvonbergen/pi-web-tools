@@ -88,7 +88,7 @@ export function parseFirecrawlBaseUrl(raw: string | undefined): string {
 }
 
 /**
- * Validate PI_WEB_TOOLS_CAMOUFOX_SERVER (operator-set remote Camoufox server).
+ * Validate PI_WEB_TOOLS_CAMOUFOX_BASE_URL (operator-set remote Camoufox server).
  * Empty/undefined → unset (local bridge). Accepts a bare `host:port` (the
  * common operator shorthand) and normalizes it to `http://host:port`; full
  * http(s) URLs are accepted so a TLS-terminated server can be addressed.
@@ -106,22 +106,22 @@ export function parseCamoufoxServer(raw: string | undefined): string | undefined
   try {
     parsed = new URL(value);
   } catch {
-    throw new WebToolsError("E_CONFIG", "Invalid PI_WEB_TOOLS_CAMOUFOX_SERVER: not a valid URL or host:port", {
+    throw new WebToolsError("E_CONFIG", "Invalid PI_WEB_TOOLS_CAMOUFOX_BASE_URL: not a valid URL or host:port", {
       hint: "Use host:port (e.g. 10.8.0.2:9377) or a full http(s) URL. The Camoufox server protocol is HTTP, not WebSocket.",
     });
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new WebToolsError("E_CONFIG", `Invalid PI_WEB_TOOLS_CAMOUFOX_SERVER: scheme must be http: or https:, got ${parsed.protocol}`, {
+    throw new WebToolsError("E_CONFIG", `Invalid PI_WEB_TOOLS_CAMOUFOX_BASE_URL: scheme must be http: or https:, got ${parsed.protocol}`, {
       hint: "The remote Camoufox server speaks an HTTP REST API; pass http://host:port, not a ws:// endpoint.",
     });
   }
   if (parsed.username || parsed.password) {
-    throw new WebToolsError("E_CONFIG", "Invalid PI_WEB_TOOLS_CAMOUFOX_SERVER: embedded credentials (user:pass@) are not supported", {
+    throw new WebToolsError("E_CONFIG", "Invalid PI_WEB_TOOLS_CAMOUFOX_BASE_URL: embedded credentials (user:pass@) are not supported", {
       hint: "Set the server's bearer key in the environment (PI_WEB_TOOLS_CAMOUFOX_API_KEY), not in the URL.",
     });
   }
   if (parsed.search || parsed.hash) {
-    throw new WebToolsError("E_CONFIG", "Invalid PI_WEB_TOOLS_CAMOUFOX_SERVER: query strings and fragments would corrupt the API path join", {
+    throw new WebToolsError("E_CONFIG", "Invalid PI_WEB_TOOLS_CAMOUFOX_BASE_URL: query strings and fragments would corrupt the API path join", {
       hint: "Use a bare base URL without ?query or #fragment.",
     });
   }
@@ -164,7 +164,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   // Throws E_CONFIG on malformed values (fail closed, mirroring the allowlist).
   const firecrawlBaseUrl = parseFirecrawlBaseUrl(env.PI_WEB_TOOLS_FIRECRAWL_BASE_URL);
-  const camoufoxServer = parseCamoufoxServer(env.PI_WEB_TOOLS_CAMOUFOX_SERVER);
+  const camoufoxServer = parseCamoufoxServer(env.PI_WEB_TOOLS_CAMOUFOX_BASE_URL);
   const camoufoxApiKey = env.PI_WEB_TOOLS_CAMOUFOX_API_KEY?.trim() || undefined;
 
   return {
