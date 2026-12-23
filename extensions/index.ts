@@ -7,9 +7,11 @@
  * read from the environment only and are never echoed or logged.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import { Text, truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { loadConfig, maskKey } from "../src/config.ts";
+import { buildFetchPreviewLines, sanitizeDisplayText } from "../src/display.ts";
 import { describeError, WebToolsError } from "../src/errors.ts";
 import { autoFetch, isCustomFirecrawlEndpoint, lightFetch, probeCamoufox, probeCamoufoxServer, renderedFetch } from "../src/fetch/rendered.ts";
 import { clampMapLimit, firecrawlMapEndpoint, mapSite, MAP_LIMIT_DEFAULT, MAP_LIMIT_MAX } from "../src/fetch/map.ts";
@@ -24,6 +26,32 @@ type ToolResult = { content: Array<{ type: "text"; text: string }>; details: Rec
 
 function cancelledResult(): ToolResult {
   return { content: [{ type: "text", text: "Cancelled" }], details: {} };
+}
+
+/** Collapsed web_fetch preview: bounded rows, each clipped to one terminal line. */
+class FetchPreviewComponent implements Component {
+  private cachedWidth: number | undefined;
+  private cachedLines: string[] | undefined;
+
+  constructor(
+    private readonly text: string,
+    private readonly theme: Theme,
+    private readonly expandHint: string,
+  ) {}
+
+  invalidate(): void {
+    this.cachedWidth = undefined;
+    this.cachedLines = undefined;
+  }
+
+  render(width: number): string[] {
+    if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
+    this.cachedWidth = width;
+    this.cachedLines = buildFetchPreviewLines(this.text, false, width, truncateToWidth, this.expandHint).map((row) =>
+      row.muted ? this.theme.fg("muted", row.text) : this.theme.fg("toolOutput", row.text),
+    );
+    return this.cachedLines;
+  }
 }
 
 export default function piWebTools(pi: ExtensionAPI): void {
@@ -218,6 +246,15 @@ export default function piWebTools(pi: ExtensionAPI): void {
         if (err instanceof WebToolsError && err.code === "E_CANCELLED") return cancelledResult();
         throw new Error(describeError(err));
       }
+    },
+    renderResult(result, { expanded, isPartial }, theme, context) {
+      const textContent = result.content.find((c) => c.type === "text");
+      const text = textContent?.type === "text" ? textContent.text : "";
+      if (isPartial) return new Text(theme.fg("warning", "Fetching..."), 0, 0);
+      if (expanded) return new Text(theme.fg("toolOutput", sanitizeDisplayText(text)), 0, 0);
+      const keyHint = (context as { keyHint?: (key: string, description: string) => string }).keyHint;
+      const expandHint = keyHint ? keyHint("app.tools.expand", "to expand") : "Ctrl+O to expand";
+      return new FetchPreviewComponent(text, theme, expandHint);
     },
   });
 
