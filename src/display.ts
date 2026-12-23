@@ -14,14 +14,45 @@ export interface PreviewRow {
 
 /** Strip terminal control sequences and display-hostile control characters. */
 export function sanitizeDisplayText(text: string): string {
-  return text
-    .replace(/\r\n?/g, "\n")
-    .replace(/\t/g, "   ")
-    .replace(/\u001b\][\s\S]*?(?:\u0007|\u001b\\|\u009c)/g, "")
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\u001b[PX^_][\s\S]*?(?:\u0007|\u001b\\|\u009c)/g, "")
-    .replace(/\u001b./g, "")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFF9-\uFFFB]/g, "");
+  return stripEscapeSequences(text.replace(/\r\n?/g, "\n").replace(/\t/g, "   ")).replace(
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFF9-\uFFFB]/g,
+    "",
+  );
+}
+
+function stripEscapeSequences(text: string): string {
+  const terminator = (c: string) => c === "\u0007" || c === "\u009c";
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) !== 0x1b) {
+      out += text[i++];
+      continue;
+    }
+    i++;
+    if (i >= text.length) break;
+    const introducer = text[i++];
+    if (introducer === "]" || introducer === "P" || introducer === "X" || introducer === "^" || introducer === "_") {
+      while (i < text.length) {
+        if (terminator(text[i])) {
+          i++;
+          break;
+        }
+        if (text[i] === "\u001b" && text[i + 1] === "\\") {
+          i += 2;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (introducer === "[") {
+      while (i < text.length && text.charCodeAt(i) >= 0x30 && text.charCodeAt(i) <= 0x3f) i++;
+      while (i < text.length && text.charCodeAt(i) >= 0x20 && text.charCodeAt(i) <= 0x2f) i++;
+      if (i < text.length && text.charCodeAt(i) >= 0x40 && text.charCodeAt(i) <= 0x7e) i++;
+    }
+  }
+  return out;
 }
 
 /**

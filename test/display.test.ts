@@ -54,6 +54,13 @@ describe("web_fetch TUI preview", () => {
     expect(sanitizeDisplayText("line1\r\nline2\tX")).toBe("line1\nline2   X");
   });
 
+  it("sanitizes long unterminated OSC runs in linear time", () => {
+    const hostile = "\u001b]".repeat(100_000);
+    const started = performance.now();
+    expect(sanitizeDisplayText(hostile)).toBe("");
+    expect(performance.now() - started).toBeLessThan(1000);
+  }, 2000);
+
   it("strips C1 control characters from display text", () => {
     expect(sanitizeDisplayText("a\u009b2Jb\u009d0;x\u0007c")).toBe("a2Jb0;xc");
     for (let code = 0x80; code <= 0x9f; code++) {
