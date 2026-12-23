@@ -21,7 +21,7 @@ export function sanitizeDisplayText(text: string): string {
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/\u001b[PX^_][\s\S]*?(?:\u0007|\u001b\\|\u009c)/g, "")
     .replace(/\u001b./g, "")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFF9-\uFFFB]/g, "");
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFF9-\uFFFB]/g, "");
 }
 
 /**
@@ -38,7 +38,7 @@ export function buildFetchPreviewLines(
   expandHint = "ctrl+o to expand",
   maxLines = FETCH_PREVIEW_MAX_LINES,
 ): PreviewRow[] {
-  const rawLines = sanitizeDisplayText(text).split("\n");
+  const rawLines = sanitizeDisplayText(text).replace(/\n+$/, "").split("\n");
   if (expanded) return rawLines.map((line) => ({ text: line, muted: false }));
   const shown = rawLines.slice(0, maxLines);
   let clipped = false;
