@@ -21,7 +21,7 @@ export function sanitizeDisplayText(text: string): string {
 }
 
 function stripEscapeSequences(text: string): string {
-  const terminator = (c: string) => c === "\u0007" || c === "\u009c";
+  const terminator = (c: string | undefined) => c === "\u0007" || c === "\u009c";
   let out = "";
   let i = 0;
   while (i < text.length) {
